@@ -12,28 +12,43 @@ static void appitem_selected(lv_event_t *e);
 
 static void appitem_deselected(lv_event_t *e);
 
+static void appitem_sync_state(lv_event_t *e);
+
 lv_obj_t *appitem_view(apps_fragment_t *controller, lv_obj_t *parent) {
     appitem_styles_t *styles = &controller->appitem_style;
-    lv_obj_t *item = lv_img_create(parent);
-    lv_obj_add_flag(item, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    /* The cell holds the cover, and the name of the app below it */
+    lv_obj_t *item = lv_obj_create(parent);
+    lv_obj_remove_style_all(item);
+    lv_obj_add_flag(item, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLL_ON_FOCUS |
+                          LV_OBJ_FLAG_OVERFLOW_VISIBLE);
     lv_obj_clear_flag(item, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_style(item, &styles->cover, 0);
-    lv_obj_set_size(item, controller->col_width, controller->col_height);
+    lv_obj_set_size(item, controller->col_width, controller->col_height + appitem_title_height(parent));
 
-    lv_obj_set_style_outline_opa(item, LV_OPA_COVER, LV_STATE_FOCUS_KEY);
+    lv_obj_t *cover = lv_img_create(item);
+    lv_obj_clear_flag(cover, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_style(cover, &styles->cover, 0);
+    lv_obj_set_size(cover, controller->col_width, controller->col_height);
+    lv_obj_align(cover, LV_ALIGN_TOP_MID, 0, 0);
 
-    lv_obj_set_style_transform_pivot_x(item, controller->col_width / 2, 0);
-    lv_obj_set_style_transform_pivot_y(item, controller->col_height / 2, 0);
+    lv_obj_set_style_outline_opa(cover, LV_OPA_COVER, LV_STATE_FOCUS_KEY);
 
-    lv_obj_set_style_transform_zoom(item, 256 * 99 / 100, LV_STATE_PRESSED);
-    lv_obj_set_style_transform_zoom(item, 256 * 102 / 100, LV_STATE_FOCUS_KEY);
-    lv_obj_set_style_transition(item, &styles->tr_pressed, LV_STATE_PRESSED | LV_STATE_FOCUS_KEY);
-    lv_obj_set_style_transition(item, &styles->tr_released, LV_STATE_DEFAULT);
-    lv_obj_add_event_cb(item, appitem_draw_decor, LV_EVENT_DRAW_MAIN, styles);
+    lv_obj_set_style_transform_pivot_x(cover, controller->col_width / 2, 0);
+    lv_obj_set_style_transform_pivot_y(cover, controller->col_height / 2, 0);
+
+    lv_obj_set_style_transform_zoom(cover, 256 * 99 / 100, LV_STATE_PRESSED);
+    lv_obj_set_style_transform_zoom(cover, 256 * 102 / 100, LV_STATE_FOCUS_KEY);
+    lv_obj_set_style_transition(cover, &styles->tr_pressed, LV_STATE_PRESSED | LV_STATE_FOCUS_KEY);
+    lv_obj_set_style_transition(cover, &styles->tr_released, LV_STATE_DEFAULT);
+    lv_obj_add_event_cb(cover, appitem_draw_decor, LV_EVENT_DRAW_MAIN, styles);
+    static const lv_event_code_t state_events[] = {LV_EVENT_FOCUSED, LV_EVENT_DEFOCUSED, LV_EVENT_PRESSED,
+                                                   LV_EVENT_RELEASED, LV_EVENT_PRESS_LOST};
+    for (size_t i = 0; i < sizeof(state_events) / sizeof(state_events[0]); i++) {
+        lv_obj_add_event_cb(item, appitem_sync_state, state_events[i], NULL);
+    }
     lv_obj_add_event_cb(item, appitem_selected, LV_EVENT_FOCUSED, NULL);
     lv_obj_add_event_cb(item, appitem_deselected, LV_EVENT_DEFOCUSED, NULL);
 
-    lv_obj_t *play_indicator = lv_label_create(item);
+    lv_obj_t *play_indicator = lv_label_create(cover);
     lv_obj_clear_flag(play_indicator, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_style_all(play_indicator);
     lv_obj_add_style(play_indicator, &styles->btn, 0);
@@ -45,8 +60,7 @@ lv_obj_t *appitem_view(apps_fragment_t *controller, lv_obj_t *parent) {
     lv_obj_set_size(title, LV_PCT(100), lv_obj_get_style_text_font(title, 0)->line_height + LV_DPX(2));
     lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_pad_hor(title, LV_DPX(5), 0);
-    lv_obj_align(title, LV_ALIGN_BOTTOM_MID, 0, -lv_dpx(20));
+    lv_obj_align(title, LV_ALIGN_BOTTOM_MID, 0, 0);
 
     appitem_viewholder_t *holder = (appitem_viewholder_t *) malloc(sizeof(appitem_viewholder_t));
     memset(holder, 0, sizeof(appitem_viewholder_t));
@@ -55,9 +69,15 @@ lv_obj_t *appitem_view(apps_fragment_t *controller, lv_obj_t *parent) {
     holder->styles = styles;
     holder->play_indicator = play_indicator;
     holder->title = title;
+    holder->cover = cover;
     lv_obj_set_user_data(item, holder);
+    lv_obj_set_user_data(cover, holder);
     lv_obj_add_event_cb(item, appitem_holder_free_cb, LV_EVENT_DELETE, holder);
     return item;
+}
+
+lv_coord_t appitem_title_height(lv_obj_t *obj) {
+    return lv_font_get_line_height(lv_theme_get_font_small(obj)) + LV_DPX(10);
 }
 
 void appitem_style_init(appitem_styles_t *style) {
@@ -149,4 +169,14 @@ static void appitem_deselected(lv_event_t *e) {
     lv_obj_t *item = lv_event_get_current_target(e);
     appitem_viewholder_t *holder = lv_obj_get_user_data(item);
     lv_label_set_long_mode(holder->title, LV_LABEL_LONG_DOT);
+}
+
+/* States aren't inherited by children, and the cover is what shows them */
+static void appitem_sync_state(lv_event_t *e) {
+    static const lv_state_t states = LV_STATE_FOCUS_KEY | LV_STATE_PRESSED;
+    lv_obj_t *item = lv_event_get_current_target(e);
+    appitem_viewholder_t *holder = lv_obj_get_user_data(item);
+    lv_state_t current = lv_obj_get_state(item) & states;
+    lv_obj_clear_state(holder->cover, states & ~current);
+    lv_obj_add_state(holder->cover, current);
 }

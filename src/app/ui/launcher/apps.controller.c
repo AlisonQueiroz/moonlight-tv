@@ -284,7 +284,7 @@ static void update_grid_config(apps_fragment_t *controller) {
     controller->col_width = col_width;
     lv_coord_t row_height = col_width / 3 * 4;
     controller->col_height = row_height;
-    lv_gridview_set_config(applist, col_count, row_height, LV_GRID_ALIGN_CENTER, LV_GRID_ALIGN_CENTER);
+    lv_gridview_set_config(applist, col_count, row_height + appitem_title_height(applist), LV_GRID_ALIGN_CENTER, LV_GRID_ALIGN_CENTER);
 
     controller->appitem_style.defcover_src.header.w = col_width;
     controller->appitem_style.defcover_src.header.h = row_height;
@@ -548,7 +548,7 @@ static void appload_errored(int code, const char *error, void *userdata) {
 static void appitem_bind(apps_fragment_t *controller, lv_obj_t *item, apploader_item_t *app) {
     appitem_viewholder_t *holder = lv_obj_get_user_data(item);
 
-    coverloader_display(controller->coverloader, &controller->uuid, app->base.id, item,
+    coverloader_display(controller->coverloader, &controller->uuid, app->base.id, holder->cover,
                         controller->col_width, controller->col_height);
     lv_label_set_text(holder->title, app->base.name);
 

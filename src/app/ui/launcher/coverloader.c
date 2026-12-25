@@ -400,9 +400,7 @@ static void coverloader_run_on_main(img_loader_t *loader, img_loader_run_on_main
 }
 
 static void img_loader_start_cb(coverloader_req_t *req) {
-    appitem_viewholder_t *holder = req->target->user_data;
     img_set_cover(req->target, NULL);
-    lv_obj_add_flag(holder->title, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void img_loader_result_cb(coverloader_req_t *req) {
@@ -413,13 +411,7 @@ static void img_loader_result_cb(coverloader_req_t *req) {
     }
 
     lv_obj_remove_event_cb(req->target, target_deleted_cb);
-    appitem_viewholder_t *holder = req->target->user_data;
     img_set_cover(req->target, req->src);
-    if (req->src) {
-        lv_obj_add_flag(holder->title, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_clear_flag(holder->title, LV_OBJ_FLAG_HIDDEN);
-    }
     done:
     loader->reqlist = reqlist_remove(loader->reqlist, req);
     coverloader_req_free(req);
@@ -483,7 +475,6 @@ static void memcache_item_free(memcache_item_t *item) {
         appitem_viewholder_t *holder = lv_obj_get_user_data(obj);
         lv_img_set_src(obj, &holder->styles->defcover_src);
         lv_obj_remove_event_cb(obj, target_src_unlink_cb);
-        lv_obj_clear_flag(holder->title, LV_OBJ_FLAG_HIDDEN);
     }
     SDL_DestroyTexture(item->data.data.texture);
 
