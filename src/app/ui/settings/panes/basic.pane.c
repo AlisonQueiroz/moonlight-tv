@@ -12,6 +12,8 @@
 typedef struct {
     lv_fragment_t base;
     settings_controller_t *parent;
+    // Limits of the decoder chosen in settings, which may not be running until the app restarts
+    SS4S_VideoCapabilities video_cap;
 
     lv_obj_t *res_warning;
     lv_obj_t *bitrate_label;
@@ -42,6 +44,8 @@ static void pref_mark_restart_cb(lv_event_t *e);
 
 static void update_bitrate_hint(basic_pane_t *pane);
 
+static SS4S_VideoCapabilities chosen_video_cap(app_t *app);
+
 const lv_fragment_class_t settings_pane_basic_cls = {
     .constructor_cb = pane_ctor,
     .destructor_cb = pane_dtor,
@@ -53,6 +57,7 @@ const lv_fragment_class_t settings_pane_basic_cls = {
 static void pane_ctor(lv_fragment_t *self, void *args) {
     basic_pane_t *pane = (basic_pane_t *) self;
     pane->parent = args;
+    pane->video_cap = chosen_video_cap(pane->parent->app);
 #ifdef FEATURE_I18N_LANGUAGE_SETTINGS
     init_locale_entries(pane);
 #endif
@@ -75,7 +80,7 @@ static lv_obj_t *create_obj(lv_fragment_t *self, lv_obj_t *container) {
     pref_title_label(view, locstr("Resolution and FPS"));
 
 
-    int max_width = (int) app->ss4s.video_cap.maxWidth, max_height = (int) app->ss4s.video_cap.maxHeight;
+    int max_width = (int) pane->video_cap.maxWidth, max_height = (int) pane->video_cap.maxHeight;
     int native_width = app->ui.width, native_height = app->ui.height;
 
 #if TARGET_WEBOS
@@ -97,7 +102,7 @@ static lv_obj_t *create_obj(lv_fragment_t *self, lv_obj_t *container) {
     lv_obj_set_width(res_dropdown, LV_PCT(60));
     lv_obj_add_event_cb(res_dropdown, on_res_fps_updated, LV_EVENT_VALUE_CHANGED, self);
 
-    unsigned int max_fps = app->ss4s.video_cap.maxFps;
+    unsigned int max_fps = pane->video_cap.maxFps;
 #if TARGET_WEBOS
     if (parent->panel_fps > 0 && (max_fps == 0 || parent->panel_fps < max_fps)) {
         max_fps = parent->panel_fps;
@@ -117,7 +122,7 @@ static lv_obj_t *create_obj(lv_fragment_t *self, lv_obj_t *container) {
 
     pane->bitrate_label = pref_title_label(view, locstr("Video bitrate"));
 
-    unsigned int max = app->ss4s.video_cap.maxBitrate ? app->ss4s.video_cap.maxBitrate : 100000;
+    unsigned int max = pane->video_cap.maxBitrate ? pane->video_cap.maxBitrate : 100000;
     lv_obj_t *bitrate_slider = pref_slider(view, &app_configuration->stream.bitrate, 5000, (int) max, BITRATE_STEP);
     lv_obj_set_width(bitrate_slider, LV_PCT(100));
     lv_obj_add_event_cb(bitrate_slider, on_bitrate_changed, LV_EVENT_VALUE_CHANGED, self);
@@ -166,7 +171,7 @@ static void on_bitrate_changed(lv_event_t *e) {
 
 static void on_res_fps_updated(lv_event_t *e) {
     basic_pane_t *pane = lv_event_get_user_data(e);
-    int bitrate = settings_optimal_bitrate(&pane->parent->app->ss4s.video_cap, app_configuration->stream.width,
+    int bitrate = settings_optimal_bitrate(&pane->video_cap, app_configuration->stream.width,
                                            app_configuration->stream.height, app_configuration->stream.fps);
     if (bitrate > app_configuration->stream.bitrate) {
         lv_slider_set_value(pane->bitrate_slider, bitrate / BITRATE_STEP, LV_ANIM_OFF);
@@ -194,15 +199,28 @@ static void update_bitrate_label(basic_pane_t *pane) {
 }
 
 static void update_bitrate_hint(basic_pane_t *pane) {
-    app_t *app = pane->parent->app;
-    if (app->ss4s.video_cap.suggestedBitrate > 0 &&
-        app_configuration->stream.bitrate > app->ss4s.video_cap.suggestedBitrate) {
+    if (pane->video_cap.suggestedBitrate > 0 &&
+        app_configuration->stream.bitrate > pane->video_cap.suggestedBitrate) {
         lv_obj_clear_flag(pane->bitrate_warning, LV_OBJ_FLAG_HIDDEN);
         lv_label_set_text_static(pane->bitrate_warning, locstr("Higher bitrate may cause performance issue, "
                                                                "try with caution."));
     } else {
         lv_obj_add_flag(pane->bitrate_warning, LV_OBJ_FLAG_HIDDEN);
     }
+}
+
+static SS4S_VideoCapabilities chosen_video_cap(app_t *app) {
+    const SS4S_ModulePreferences preferences = {
+        .audio_module = app_configuration->audio_backend,
+        .video_module = app_configuration->decoder,
+    };
+    SS4S_ModuleSelection selection = {0};
+    SS4S_ModulesSelect(&app->ss4s.modules, &preferences, &selection, false);
+    if (selection.video_module == NULL || selection.video_module == app->ss4s.selection.video_module) {
+        return app->ss4s.video_cap;
+    }
+    // Its real limits are only known after the restart: offer everything the panel can show
+    return (SS4S_VideoCapabilities) {0};
 }
 
 static void init_locale_entries(basic_pane_t *pane) {

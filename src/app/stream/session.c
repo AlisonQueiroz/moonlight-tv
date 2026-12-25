@@ -9,6 +9,7 @@
 #include "backend/pcmanager/priv.h"
 
 #include <Limelight.h>
+#include <string.h>
 
 #include "libgamestream/errors.h"
 
@@ -292,6 +293,18 @@ void session_config_init(app_t *app, session_config_t *config, const SERVER_DATA
 
     SS4S_VideoCapabilities video_cap = app->ss4s.video_cap;
     SS4S_AudioCapabilities audio_cap = app->ss4s.audio_cap;
+
+    const char *video_module = SS4S_ModuleInfoGetId(app->ss4s.selection.video_module);
+    if (video_module && strcmp(video_module, "ndl-webos4") == 0) {
+        if (video_cap.maxWidth == 2560 && config->stream.width * config->stream.height > 2560 * 1440) {
+            // 4K H.264 never plays on this decoder; use its largest size instead of failing
+            config->stream.width = 2560;
+            config->stream.height = 1440;
+        }
+        if (config->stream.width * config->stream.height <= 1920 * 1088 && video_cap.maxBitrate > 65000) {
+            video_cap.maxBitrate = 65000;
+        }
+    }
 
     if (config->stream.bitrate < 0) {
         config->stream.bitrate = settings_optimal_bitrate(&video_cap, config->stream.width, config->stream.height,
