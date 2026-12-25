@@ -161,16 +161,19 @@ static bool read_event(const SDL_Event *event, lv_drv_sdl_key_t *state) {
             state->key = LV_KEY_BACKSPACE;
             break;
         default:
-            switch (event->type) {
-                case SDL_KEYDOWN:
-                case SDL_KEYUP: {
-
-                }
-                default: {
-                    break;
-                }
+            if (event->type != SDL_CONTROLLERBUTTONDOWN && event->type != SDL_CONTROLLERBUTTONUP) {
+                return false;
             }
-            return false;
+            /* Shoulder buttons switch between groups of apps */
+            if (event->cbutton.button == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) {
+                state->key = LV_KEY_HOME;
+            } else if (event->cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) {
+                state->key = LV_KEY_END;
+            } else {
+                return false;
+            }
+            pressed = event->type == SDL_CONTROLLERBUTTONDOWN;
+            break;
     }
 
     handled:

@@ -8,6 +8,7 @@
 #include "launcher.controller.h"
 #include "ui/streaming/streaming.controller.h"
 
+#include "appgroups.h"
 #include "coverloader.h"
 #include "backend/apploader/apploader.h"
 #include <errors.h>
@@ -21,6 +22,8 @@
 #include "util/i18n.h"
 #include "pair.dialog.h"
 #include "ui/common/progress_dialog.h"
+
+#define GROUP_TABS_HEIGHT 48
 
 typedef void (*action_cb_t)(apps_fragment_t *controller, lv_obj_t *buttons, uint16_t index);
 
@@ -114,6 +117,16 @@ static void set_actions(apps_fragment_t *controller, const char **labels, const 
 static lv_gridview_data_change_t *apps_list_detect_change(const apploader_list_t *old_list,
                                                           const apploader_list_t *new_list, int *num_changes);
 
+static void update_groups(apps_fragment_t *fragment);
+
+static void select_group(apps_fragment_t *fragment, uint16_t index);
+
+static void grouptabs_changed_cb(lv_event_t *event);
+
+static void grouptabs_key_cb(lv_event_t *event);
+
+static void applist_key_cb(lv_event_t *event);
+
 static void show_progress(apps_fragment_t *fragment);
 
 static void show_ok(apps_fragment_t *fragment);
@@ -169,9 +182,12 @@ static void apps_controller_dtor(lv_fragment_t *self) {
     apps_fragment_t *fragment = (apps_fragment_t *) self;
     appitem_style_deinit(&fragment->appitem_style);
     apploader_destroy(fragment->apploader);
+    free(fragment->grid_apps);
     if (fragment->apploader_apps != NULL) {
         apploader_list_free(fragment->apploader_apps);
     }
+    app_groups_free(fragment->groups);
+    free(fragment->selected_group);
 }
 
 static lv_obj_t *apps_view(lv_fragment_t *self, lv_obj_t *container) {
@@ -195,6 +211,22 @@ static lv_obj_t *apps_view(lv_fragment_t *self, lv_obj_t *container) {
     lv_obj_update_layout(applist);
 
     lv_gridview_set_adapter(applist, &apps_adapter);
+
+    lv_obj_t *grouptabs = controller->grouptabs = lv_btnmatrix_create(view);
+    lv_obj_add_flag(grouptabs, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_size(grouptabs, LV_PCT(100), LV_DPX(GROUP_TABS_HEIGHT));
+    lv_obj_align(grouptabs, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_style_radius(grouptabs, 0, 0);
+    lv_obj_set_style_border_width(grouptabs, 0, 0);
+    lv_obj_set_style_outline_width(grouptabs, 0, 0);
+    lv_obj_set_style_outline_width(grouptabs, 0, LV_STATE_FOCUS_KEY);
+    lv_obj_set_style_bg_opa(grouptabs, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_hor(grouptabs, LV_DPX(24), 0);
+    lv_obj_set_style_pad_top(grouptabs, LV_DPX(12), 0);
+    lv_obj_set_style_pad_bottom(grouptabs, LV_DPX(4), 0);
+    lv_obj_set_style_pad_gap(grouptabs, LV_DPX(8), 0);
+    lv_obj_set_style_text_font(grouptabs, lv_theme_get_font_small(grouptabs), LV_PART_ITEMS);
+
     lv_obj_t *appload = controller->appload = lv_spinner_create(view, 1000, 60);
     launcher_fragment_t *parent_controller = (launcher_fragment_t *) lv_fragment_get_parent(&controller->base);
     lv_group_add_obj(parent_controller->detail_group, appload);
@@ -249,6 +281,9 @@ static void on_view_created(lv_fragment_t *self, lv_obj_t *view) {
     lv_obj_add_event_cb(applist, applist_focus_enter, LV_EVENT_FOCUSED, controller);
     lv_obj_add_event_cb(applist, applist_focus_leave, LV_EVENT_DEFOCUSED, controller);
     lv_obj_add_event_cb(applist, applist_focus_leave, LV_EVENT_LEAVE, controller);
+    lv_obj_add_event_cb(applist, applist_key_cb, LV_EVENT_KEY, controller);
+    lv_obj_add_event_cb(controller->grouptabs, grouptabs_changed_cb, LV_EVENT_VALUE_CHANGED, controller);
+    lv_obj_add_event_cb(controller->grouptabs, grouptabs_key_cb, LV_EVENT_KEY, controller);
     lv_obj_add_event_cb(controller->actions, actions_click_cb, LV_EVENT_VALUE_CHANGED, controller);
 
     update_grid_config(controller);
@@ -452,6 +487,7 @@ static void update_view_state(apps_fragment_t *controller) {
 }
 
 static void show_progress(apps_fragment_t *fragment) {
+    lv_obj_add_flag(fragment->grouptabs, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(fragment->applist, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(fragment->apperror, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(fragment->appload, LV_OBJ_FLAG_HIDDEN);
@@ -463,18 +499,24 @@ static void show_progress(apps_fragment_t *fragment) {
 }
 
 static void show_ok(apps_fragment_t *fragment) {
+    if (fragment->groups != NULL) {
+        lv_obj_clear_flag(fragment->grouptabs, LV_OBJ_FLAG_HIDDEN);
+    }
     lv_obj_clear_flag(fragment->applist, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(fragment->apperror, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(fragment->appload, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(fragment->actions, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_state(fragment->actions, LV_STATE_DISABLED);
 
-    if (lv_group_get_focused(lv_obj_get_group(fragment->applist)) != fragment->applist) {
+    /* This runs every time the app list is refreshed, don't take the focus from the tabs then */
+    lv_obj_t *focused = lv_group_get_focused(lv_obj_get_group(fragment->applist));
+    if (focused != fragment->applist && (focused != fragment->grouptabs || fragment->groups == NULL)) {
         lv_group_focus_obj(fragment->applist);
     }
 }
 
 static void show_error(apps_fragment_t *fragment, const char *title, const char *hint, const char *detail) {
+    lv_obj_add_flag(fragment->grouptabs, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(fragment->appload, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(fragment->apperror, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(fragment->applist, LV_OBJ_FLAG_HIDDEN);
@@ -496,11 +538,15 @@ static void appload_loaded(apploader_list_t *apps, void *userdata) {
     if (!fragment->base.managed->obj_created || fragment->base.managed->destroying_obj) {
         return;
     }
+    apploader_list_t *old_apps = fragment->apploader_apps, *old_grid_apps = fragment->grid_apps;
+    fragment->apploader_apps = apps;
+    update_groups(fragment);
+    apploader_list_t *grid_apps = fragment->grid_apps = app_group_list(apps, fragment->selected_group);
     int num_changes = -1;
-    lv_gridview_data_change_t *changes = apps_list_detect_change(fragment->apploader_apps, apps, &num_changes);
-    if (num_changes == 0 && changes == NULL && fragment->apploader_apps != NULL &&
-        adapter_item_count(fragment->applist, fragment->apploader_apps) ==
-        adapter_item_count(fragment->applist, apps)) {
+    lv_gridview_data_change_t *changes = apps_list_detect_change(old_grid_apps, grid_apps, &num_changes);
+    if (num_changes == 0 && changes == NULL && old_grid_apps != NULL &&
+        adapter_item_count(fragment->applist, old_grid_apps) ==
+        adapter_item_count(fragment->applist, grid_apps)) {
         /*
          * The host's app list is refreshed every few seconds (each mDNS discovery hit triggers
          * on_host_updated -> apploader_load). Passing changes == NULL makes lv_gridview scrap and
@@ -509,18 +555,18 @@ static void appload_loaded(apploader_list_t *apps, void *userdata) {
          * its cells and scroll position and only rebinds them to the new data.
          */
         static const lv_gridview_data_change_t no_changes[1];
-        lv_gridview_set_data_advanced(fragment->applist, apps, no_changes, 0);
+        lv_gridview_set_data_advanced(fragment->applist, grid_apps, no_changes, 0);
     } else {
         if (num_changes != 0) {
             lv_gridview_focus(fragment->applist, -1);
         }
-        lv_gridview_set_data_advanced(fragment->applist, apps, changes, num_changes);
+        lv_gridview_set_data_advanced(fragment->applist, grid_apps, changes, num_changes);
     }
     if (changes != NULL) {
         free(changes);
     }
-    apploader_list_free(fragment->apploader_apps);
-    fragment->apploader_apps = apps;
+    free(old_grid_apps);
+    apploader_list_free(old_apps);
     update_view_state(fragment);
 
     if (fragment->def_app > 0 && !fragment->def_app_launched) {
@@ -538,6 +584,133 @@ static void appload_loaded(apploader_list_t *apps, void *userdata) {
     }
 }
 
+/** Rebuild the tabs for the current apps. Without groups, everything looks like there's no such feature. */
+static void update_groups(apps_fragment_t *fragment) {
+    lv_obj_t *tabs = fragment->grouptabs;
+    char **old_groups = fragment->groups;
+    char **groups = app_groups_create(fragment->apploader_apps, fragment->show_hidden_apps, locstr("All"));
+
+    uint16_t selected = 0, count = 0;
+    bool changed = (groups == NULL) != (old_groups == NULL);
+    for (; groups != NULL && groups[count][0] != '\0'; count++) {
+        if (count > 0 && fragment->selected_group != NULL && strcmp(groups[count], fragment->selected_group) == 0) {
+            selected = count;
+        }
+        /* An earlier difference would have stopped the comparison before the end of the old groups */
+        changed = changed || strcmp(groups[count], old_groups[count]) != 0;
+    }
+    changed = changed || (groups != NULL && old_groups[count][0] != '\0');
+    if (selected == 0) {
+        /* The group is gone, or none was selected */
+        free(fragment->selected_group);
+        fragment->selected_group = NULL;
+    }
+    if (!changed) {
+        app_groups_free(groups);
+        return;
+    }
+    static const char *no_groups[] = {""};
+    lv_btnmatrix_set_map(tabs, groups != NULL ? (const char **) groups : no_groups);
+    fragment->groups = groups;
+    app_groups_free(old_groups);
+
+    lv_coord_t tabs_height = 0;
+    if (groups != NULL) {
+        lv_btnmatrix_set_btn_ctrl_all(tabs, LV_BTNMATRIX_CTRL_CHECKABLE | LV_BTNMATRIX_CTRL_NO_REPEAT |
+                                            LV_BTNMATRIX_CTRL_CLICK_TRIG);
+        lv_btnmatrix_set_one_checked(tabs, true);
+        lv_btnmatrix_set_btn_ctrl(tabs, selected, LV_BTNMATRIX_CTRL_CHECKED);
+        tabs_height = LV_DPX(GROUP_TABS_HEIGHT);
+    } else {
+        lv_obj_add_flag(tabs, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_set_height(fragment->applist, lv_obj_get_height(lv_obj_get_parent(fragment->applist)) - tabs_height);
+    lv_obj_align(fragment->applist, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_update_layout(fragment->applist);
+}
+
+static void select_group(apps_fragment_t *fragment, uint16_t index) {
+    if (fragment->groups == NULL) { return; }
+    const char *group = index > 0 ? fragment->groups[index] : NULL;
+    lv_btnmatrix_set_btn_ctrl(fragment->grouptabs, index, LV_BTNMATRIX_CTRL_CHECKED);
+    if (group == NULL ? fragment->selected_group == NULL :
+        fragment->selected_group != NULL && strcmp(group, fragment->selected_group) == 0) {
+        return;
+    }
+    free(fragment->selected_group);
+    fragment->selected_group = group != NULL ? strdup(group) : NULL;
+
+    apploader_list_t *old_grid_apps = fragment->grid_apps;
+    fragment->grid_apps = app_group_list(fragment->apploader_apps, group);
+    bool applist_focused = lv_gridview_get_focused_index(fragment->applist) >= 0;
+    lv_gridview_focus(fragment->applist, -1);
+    lv_obj_scroll_to_y(fragment->applist, 0, LV_ANIM_OFF);
+    lv_gridview_set_data(fragment->applist, fragment->grid_apps);
+    fragment->focus_backup = 0;
+    if (applist_focused) {
+        lv_gridview_focus(fragment->applist, 0);
+    }
+    free(old_grid_apps);
+}
+
+static uint16_t selected_group_index(apps_fragment_t *fragment) {
+    uint16_t index = 0;
+    while (fragment->selected_group != NULL && strcmp(fragment->groups[index], fragment->selected_group) != 0) {
+        index++;
+    }
+    return index;
+}
+
+static void grouptabs_changed_cb(lv_event_t *event) {
+    apps_fragment_t *fragment = lv_event_get_user_data(event);
+    uint16_t index = lv_btnmatrix_get_selected_btn(fragment->grouptabs);
+    if (index != LV_BTNMATRIX_BTN_NONE) {
+        select_group(fragment, index);
+    }
+}
+
+static void grouptabs_key_cb(lv_event_t *event) {
+    apps_fragment_t *fragment = lv_event_get_user_data(event);
+    if (fragment->groups == NULL) { return; }
+    switch (lv_event_get_key(event)) {
+        case LV_KEY_LEFT:
+        case LV_KEY_RIGHT:
+            select_group(fragment, lv_btnmatrix_get_selected_btn(fragment->grouptabs));
+            break;
+        case LV_KEY_DOWN:
+        case LV_KEY_ENTER:
+            lv_group_focus_obj(fragment->applist);
+            break;
+        default:
+            break;
+    }
+}
+
+/** The grid stops the event when it moves its focus, so this only gets what it didn't handle */
+static void applist_key_cb(lv_event_t *event) {
+    apps_fragment_t *fragment = lv_event_get_user_data(event);
+    if (fragment->groups == NULL || event->target != event->current_target) { return; }
+    uint16_t index = selected_group_index(fragment);
+    switch (lv_event_get_key(event)) {
+        case LV_KEY_UP:
+            lv_group_focus_obj(fragment->grouptabs);
+            lv_btnmatrix_set_selected_btn(fragment->grouptabs, index);
+            break;
+        case LV_KEY_HOME:
+            if (index > 0) {
+                select_group(fragment, index - 1);
+            }
+            break;
+        case LV_KEY_END:
+            if (fragment->groups[index + 1][0] != '\0') {
+                select_group(fragment, index + 1);
+            }
+            break;
+        default:
+            break;
+    }
+}
+
 static void appload_errored(int code, const char *error, void *userdata) {
     LV_UNUSED(code);
     apps_fragment_t *fragment = userdata;
@@ -550,7 +723,7 @@ static void appitem_bind(apps_fragment_t *controller, lv_obj_t *item, apploader_
 
     coverloader_display(controller->coverloader, &controller->uuid, app->base.id, holder->cover,
                         controller->col_width, controller->col_height);
-    lv_label_set_text(holder->title, app->base.name);
+    lv_label_set_text(holder->title, app_display_name(app->base.name));
 
     int current_id = pcmanager_server_current_app(pcmanager, &controller->uuid);
     if (current_id == app->base.id) {
@@ -722,7 +895,7 @@ static void action_cb_pair(apps_fragment_t *controller, lv_obj_t *buttons, uint1
 static void open_context_menu(apps_fragment_t *fragment, appitem_viewholder_t *holder) {
     const apploader_item_t *app = apploader_list_item_by_id(fragment->apploader_apps, holder->app_id);
     assert(app != NULL);
-    lv_obj_t *msgbox = lv_msgbox_create(NULL, app->base.name, NULL, NULL, false);
+    lv_obj_t *msgbox = lv_msgbox_create(NULL, app_display_name(app->base.name), NULL, NULL, false);
     lv_obj_set_user_data(msgbox, (void *) holder);
     lv_obj_t *content = lv_msgbox_get_content(msgbox);
     lv_obj_add_flag(content, LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -794,7 +967,7 @@ static void context_menu_click_cb(lv_event_t *e) {
 static void app_detail_dialog(apps_fragment_t *fragment, const apploader_item_t *app) {
     LV_UNUSED(fragment);
     static const char *btn_txts[] = {translatable("OK"), ""};
-    lv_obj_t *msgbox = lv_msgbox_create_i18n(NULL, app->base.name, "text", btn_txts, false);
+    lv_obj_t *msgbox = lv_msgbox_create_i18n(NULL, app_display_name(app->base.name), "text", btn_txts, false);
     lv_obj_t *msgobj = lv_msgbox_get_text(msgbox);
     lv_label_set_text_fmt(msgobj,
                           "ID: %d\n"

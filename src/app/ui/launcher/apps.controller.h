@@ -32,8 +32,13 @@ typedef struct {
     apploader_cb_t apploader_cb;
 
     apploader_list_t *apploader_apps;
+    /* What the grid shows: apps of the selected group, names borrowed from apploader_apps */
+    apploader_list_t *grid_apps;
+    char **groups;
+    char *selected_group;
     const char *apploader_error;
 
+    lv_obj_t *grouptabs;
     lv_obj_t *applist, *appload, *apperror;
     lv_obj_t *errortitle, *errorhint, *errordetail;
     lv_obj_t *actions;

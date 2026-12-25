@@ -221,6 +221,10 @@ msgid "Can't find a writable directory to save settings. Settings and pairing in
 "(If you're using webOS 3.0 or newer, restart the TV may fix this issue.)"
 msgstr ""
 
+#: src/app/ui/launcher/apps.controller.c
+msgid "All"
+msgstr "Todos"
+
 #. Use list button for normal container
 #: src/app/ui/launcher/launcher.view.c:107
 msgid "Add computer"

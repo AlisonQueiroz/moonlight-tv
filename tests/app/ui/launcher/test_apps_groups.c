@@ -1,0 +1,187 @@
+#include "e2e_base.h"
+#include "lv_gridview.h"
+#include "ui/launcher/appgroups.h"
+#include "ui/launcher/apps.controller.h"
+#include "ui/launcher/launcher.controller.h"
+
+static apps_fragment_t *apps;
+static launcher_fragment_t *launcher;
+
+/* Stands in for the launcher, which the apps fragment only needs for its focus group. */
+static lv_obj_t *launcher_stub_create_obj(lv_fragment_t *self, lv_obj_t *container) {
+    ((launcher_fragment_t *) self)->detail_group = lv_group_create();
+    lv_obj_t *obj = lv_obj_create(container);
+    lv_obj_remove_style_all(obj);
+    lv_obj_set_size(obj, LV_PCT(100), LV_PCT(100));
+    return obj;
+}
+
+static const lv_fragment_class_t launcher_stub_class = {
+        .create_obj_cb = launcher_stub_create_obj,
+        .instance_size = sizeof(launcher_fragment_t),
+};
+
+static void open_apps(void) {
+    lv_fragment_t *fragment = lv_fragment_create(&launcher_stub_class, NULL);
+    launcher = (launcher_fragment_t *) fragment;
+    lv_fragment_manager_push(app.ui.fm, fragment, &app.ui.container);
+    apps_fragment_arg_t arg = {.global = &app};
+    apps = (apps_fragment_t *) lv_fragment_create(&apps_controller_class, &arg);
+    lv_fragment_manager_replace(fragment->child_manager, &apps->base, &fragment->obj);
+    lv_group_add_obj(launcher->detail_group, apps->applist);
+    lv_group_add_obj(launcher->detail_group, apps->grouptabs);
+    app_input_set_group(&app.ui.input, launcher->detail_group);
+    waitFor(50);
+}
+
+static const char *grouped[] = {"Desktop", "Nintendo | DS - Pokemon Diamond", "Nintendo | GBA - Pokemon Emerald",
+                                "Nintendo | SNES - Donkey Kong Country 3 - Dixie Kong's Double Trouble!",
+                                "Sega | Golden Axe", "Sega | Streets of Rage 2", "Steam | Cuphead", NULL};
+static const char *plain[] = {"Desktop", "Cuphead", NULL};
+
+static void load(const char *names[], int hidden_from) {
+    int count = 0;
+    while (names[count] != NULL) { count++; }
+    apploader_list_t *list = calloc(1, sizeof(apploader_list_t) + count * sizeof(apploader_item_t));
+    list->count = count;
+    list->items = (apploader_item_t *) (list + 1);
+    for (int i = 0; i < count; i++) {
+        list->items[i].base.id = i + 1;
+        list->items[i].base.name = strdup(names[i]);
+        list->items[i].hidden = hidden_from >= 0 && i >= hidden_from;
+    }
+    /* Hands the list to the same callback the apploader uses, i.e. appload_loaded() */
+    apps->apploader_cb.data(list, apps);
+    /* There's no host in the tests, so the view never gets to the state that shows the list */
+    lv_obj_clear_flag(apps->applist, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(apps->appload, LV_OBJ_FLAG_HIDDEN);
+    if (apps->groups != NULL) { lv_obj_clear_flag(apps->grouptabs, LV_OBJ_FLAG_HIDDEN); }
+    waitFor(100);
+}
+
+static void assert_titles(const char *expected[]) {
+    int i = 0;
+    for (; expected[i] != NULL; i++) {
+        lv_obj_t *cell = lv_gridview_get_item_view(apps->applist, i);
+        TEST_ASSERT_NOT_NULL(cell);
+        const appitem_viewholder_t *holder = lv_obj_get_user_data(cell);
+        /* Long names end with dots until they are focused */
+        const char *text = lv_label_get_text(holder->title), *dots = strstr(text, "...");
+        TEST_ASSERT_EQUAL_STRING_LEN(expected[i], text, dots != NULL ? dots - text : strlen(expected[i]) + 1);
+        TEST_ASSERT_FALSE(lv_obj_has_flag(holder->title, LV_OBJ_FLAG_HIDDEN));
+    }
+    TEST_ASSERT_NULL(lv_gridview_get_item_view(apps->applist, i));
+}
+
+static void assert_groups(const char *expected[]) {
+    int i = 0;
+    for (; expected[i] != NULL; i++) {
+        TEST_ASSERT_EQUAL_STRING(expected[i], apps->groups[i]);
+    }
+    TEST_ASSERT_EQUAL_STRING("", apps->groups[i]);
+}
+
+static const char *sega[] = {"Golden Axe", "Streets of Rage 2", NULL};
+
+static void key(SDL_Keycode code) {
+    fakeKeyPress(code);
+    waitFor(150);
+}
+
+static void screenshot(const char *name) {
+    const char *dir = getenv("SCREENSHOT_DIR");
+    if (dir == NULL) { return; }
+    char cmd[512];
+    waitFor(500);
+    snprintf(cmd, sizeof(cmd), "import -window root %s/%s.png", dir, name);
+    TEST_ASSERT_EQUAL_INT(0, system(cmd));
+}
+
+void test_display_name(void) {
+    TEST_ASSERT_EQUAL_STRING("Golden Axe", app_display_name("Sega | Golden Axe"));
+    TEST_ASSERT_EQUAL_STRING("Golden Axe", app_display_name("Golden Axe"));
+    TEST_ASSERT_EQUAL_STRING(" | Golden Axe", app_display_name(" | Golden Axe"));
+}
+
+void test_no_groups_no_tabs(void) {
+    open_apps();
+    load(plain, -1);
+    TEST_ASSERT_NULL(apps->groups);
+    TEST_ASSERT_TRUE(lv_obj_has_flag(apps->grouptabs, LV_OBJ_FLAG_HIDDEN));
+    TEST_ASSERT_EQUAL_INT(lv_obj_get_height(lv_obj_get_parent(apps->applist)), lv_obj_get_height(apps->applist));
+    assert_titles(plain);
+}
+
+void test_groups_filter_with_keys(void) {
+    open_apps();
+    load(grouped, -1);
+    assert_groups((const char *[]) {"All", "Nintendo", "Sega", "Steam", NULL});
+    TEST_ASSERT_NOT_NULL(lv_gridview_get_item_view(apps->applist, 6));
+
+    lv_group_focus_obj(apps->applist);
+    lv_gridview_focus(apps->applist, 1);
+    screenshot("all");
+    key(SDLK_UP);
+    TEST_ASSERT_EQUAL_PTR(apps->grouptabs, lv_group_get_focused(launcher->detail_group));
+    key(SDLK_RIGHT);
+    key(SDLK_RIGHT);
+    TEST_ASSERT_EQUAL_STRING("Sega", apps->selected_group);
+    assert_titles(sega);
+    screenshot("tabs");
+
+    /* Refreshing the list keeps the group, and the focus on the tabs */
+    load(grouped, -1);
+    assert_titles(sega);
+    TEST_ASSERT_EQUAL_PTR(apps->grouptabs, lv_group_get_focused(launcher->detail_group));
+
+    key(SDLK_DOWN);
+    TEST_ASSERT_EQUAL_PTR(apps->applist, lv_group_get_focused(launcher->detail_group));
+    TEST_ASSERT_EQUAL_INT(0, lv_gridview_get_focused_index(apps->applist));
+    screenshot("sega");
+
+    /* Shoulder buttons */
+    key(SDLK_HOME);
+    TEST_ASSERT_EQUAL_STRING("Nintendo", apps->selected_group);
+    TEST_ASSERT_EQUAL_INT(0, lv_gridview_get_focused_index(apps->applist));
+    screenshot("nintendo");
+    key(SDLK_HOME);
+    key(SDLK_HOME);
+    TEST_ASSERT_NULL(apps->selected_group);
+    for (int i = 0; i < 5; i++) { key(SDLK_END); }
+    TEST_ASSERT_EQUAL_STRING("Steam", apps->selected_group);
+}
+
+void test_group_gone_shows_everything(void) {
+    open_apps();
+    load(grouped, -1);
+    lv_group_focus_obj(apps->applist);
+    lv_gridview_focus(apps->applist, 0);
+    key(SDLK_END);
+    key(SDLK_END);
+    assert_titles(sega);
+
+    /* Hidden apps don't make a group, here Sega and Steam */
+    load(grouped, 4);
+    assert_groups((const char *[]) {"All", "Nintendo", NULL});
+    TEST_ASSERT_NULL(apps->selected_group);
+
+    load(plain, -1);
+    TEST_ASSERT_NULL(apps->groups);
+    assert_titles(plain);
+    load(grouped, -1);
+    TEST_ASSERT_NOT_NULL(apps->groups);
+}
+
+void initSettings(app_settings_t *settings) {
+    settings->fullscreen = false;
+    settings->window_state = (window_state_t) {.w = 1280, .h = 720};
+}
+
+int main() {
+    UNITY_BEGIN();
+    RUN_TEST(test_display_name);
+    RUN_TEST(test_no_groups_no_tabs);
+    RUN_TEST(test_groups_filter_with_keys);
+    RUN_TEST(test_group_gone_shows_everything);
+    return UNITY_END();
+}
