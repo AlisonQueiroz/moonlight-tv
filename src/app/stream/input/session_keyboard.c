@@ -9,6 +9,7 @@
 #include "util/bus.h"
 #include "util/user_event.h"
 
+#include "text_keys.h"
 #include "vk.h"
 
 enum KeyCombo {
@@ -459,5 +460,29 @@ void stream_input_handle_text(stream_input_t *input, const SDL_TextInputEvent *e
     if (!len) {
         return;
     }
-    LiSendUtf8TextEvent(event->text, len);
+    if (input->view_only) {
+        return;
+    }
+    for (const char *c = event->text; *c != '\0';) {
+        short key;
+        bool shift;
+        if (text_key_from_char(*c, &key, &shift)) {
+            char modifiers = shift ? MODIFIER_SHIFT : 0;
+            if (shift) {
+                LiSendKeyboardEvent((short) (0x8000 | VK_LSHIFT), KEY_ACTION_DOWN, modifiers);
+            }
+            LiSendKeyboardEvent((short) (0x8000 | key), KEY_ACTION_DOWN, modifiers);
+            LiSendKeyboardEvent((short) (0x8000 | key), KEY_ACTION_UP, modifiers);
+            if (shift) {
+                LiSendKeyboardEvent((short) (0x8000 | VK_LSHIFT), KEY_ACTION_UP, 0);
+            }
+            c++;
+            continue;
+        }
+        /* A whole UTF-8 character */
+        size_t size = 1;
+        while ((c[size] & 0xC0) == 0x80) { size++; }
+        LiSendUtf8TextEvent(c, size);
+        c += size;
+    }
 }

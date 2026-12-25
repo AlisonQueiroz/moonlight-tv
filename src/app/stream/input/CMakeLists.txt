@@ -1,6 +1,7 @@
 target_sources(moonlight-lib PRIVATE
         session_input.c
         session_keyboard.c
+        text_keys.c
         session_gamepad.c
         session_mouse.c
         session_touch.c
