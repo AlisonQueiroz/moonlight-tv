@@ -195,6 +195,80 @@ void test_up_moves_in_grid_first(void) {
     TEST_ASSERT_EQUAL_PTR(apps->grouptabs, lv_group_get_focused(launcher->detail_group));
 }
 
+static const char *many[] = {"Desktop", "Arcade | A", "Dreamcast | B", "Emulators | C", "Game Boy | D", "Indie | E",
+                             "Nintendo | F", "PC | G", "PlayStation | H", "Racing | I", "Sega | J", "Sports | K",
+                             "Steam | L", "Xbox | M", NULL};
+
+static lv_coord_t tabs_scroll(void) { return lv_obj_get_scroll_x(lv_obj_get_parent(apps->grouptabs)); }
+
+static void assert_tab_visible(uint16_t index) {
+    waitFor(500);
+    lv_area_t bar, tab = ((lv_btnmatrix_t *) apps->grouptabs)->button_areas[index];
+    lv_obj_get_coords(lv_obj_get_parent(apps->grouptabs), &bar);
+    lv_area_move(&tab, apps->grouptabs->coords.x1, apps->grouptabs->coords.y1);
+    TEST_ASSERT_TRUE(_lv_area_is_in(&tab, &bar, 0));
+}
+
+void test_few_tabs_dont_scroll(void) {
+    open_apps();
+    load(grouped, -1);
+    lv_obj_t *bar = lv_obj_get_parent(apps->grouptabs);
+    TEST_ASSERT_EQUAL_INT(lv_obj_get_width(bar), lv_obj_get_width(apps->grouptabs));
+    lv_group_focus_obj(apps->applist);
+    lv_gridview_focus(apps->applist, 0);
+    key(SDLK_UP);
+    for (int i = 0; i < 5; i++) { key(SDLK_RIGHT); }
+    waitFor(500);
+    TEST_ASSERT_EQUAL_INT(0, tabs_scroll());
+}
+
+void test_many_tabs_scroll(void) {
+    open_apps();
+    load(many, -1);
+    lv_obj_t *bar = lv_obj_get_parent(apps->grouptabs);
+    lv_coord_t end = lv_obj_get_width(apps->grouptabs) - lv_obj_get_width(bar);
+    TEST_ASSERT_GREATER_THAN(0, end);
+    TEST_ASSERT_EQUAL_INT(0, tabs_scroll());
+    lv_group_focus_obj(apps->applist);
+    lv_gridview_focus(apps->applist, 0);
+    key(SDLK_UP);
+    TEST_ASSERT_EQUAL_INT(0, tabs_scroll());
+    screenshot("many_start");
+    for (int i = 1; i <= 13; i++) {
+        key(SDLK_RIGHT);
+        assert_tab_visible(i);
+        if (i == 9) { screenshot("many_middle"); }
+    }
+    TEST_ASSERT_EQUAL_STRING("Xbox", apps->selected_group);
+    /* Search is the last one */
+    key(SDLK_RIGHT);
+    assert_tab_visible(14);
+    TEST_ASSERT_EQUAL_INT(end, tabs_scroll());
+    screenshot("many_end");
+
+    /* From the apps, faster than the animation */
+    key(SDLK_DOWN);
+    for (int i = 0; i < 13; i++) { fakeKeyPress(SDLK_HOME); waitFor(40); }
+    TEST_ASSERT_NULL(apps->selected_group);
+    assert_tab_visible(0);
+    TEST_ASSERT_EQUAL_INT(0, tabs_scroll());
+
+    /* Coming back from the search, or with other apps, the group is still visible */
+    for (int i = 0; i < 12; i++) { key(SDLK_END); }
+    TEST_ASSERT_EQUAL_STRING("Steam", apps->selected_group);
+    key(SDLK_BACKSPACE);
+    key(SDLK_ESCAPE);
+    assert_tab_visible(12);
+    many[1] = "Desktop 2";
+    load(many, -1);
+    TEST_ASSERT_EQUAL_STRING("Steam", apps->selected_group);
+    assert_tab_visible(11);
+    many[1] = "Arcade | A";
+    load(grouped, -1);
+    waitFor(500);
+    TEST_ASSERT_EQUAL_INT(0, tabs_scroll());
+}
+
 void test_search_matches(void) {
     TEST_ASSERT_TRUE(app_search_matches("Steam | ABZ\u00db", "ABZU"));
     TEST_ASSERT_TRUE(app_search_matches("Nintendo | Wii - Mario Kart Wii", "mario WII"));
@@ -274,6 +348,8 @@ int main() {
     RUN_TEST(test_groups_filter_with_keys);
     RUN_TEST(test_group_gone_shows_everything);
     RUN_TEST(test_up_moves_in_grid_first);
+    RUN_TEST(test_few_tabs_dont_scroll);
+    RUN_TEST(test_many_tabs_scroll);
     RUN_TEST(test_search_matches);
     RUN_TEST(test_search);
     return UNITY_END();

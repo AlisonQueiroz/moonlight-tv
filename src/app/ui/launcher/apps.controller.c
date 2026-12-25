@@ -25,6 +25,7 @@
 #include "ui/common/progress_dialog.h"
 
 #define GROUP_TABS_HEIGHT 48
+#define GROUP_TAB_PADDING 16
 #define SEARCH_KEYS_HEIGHT 150
 
 /* Positions in the search keys: 10 digits, then letters */
@@ -126,7 +127,13 @@ static lv_gridview_data_change_t *apps_list_detect_change(const apploader_list_t
 
 static void update_groups(apps_fragment_t *fragment);
 
+static void update_tabs_width(apps_fragment_t *fragment);
+
+static void scroll_tabs_to(apps_fragment_t *fragment, uint16_t index, lv_anim_enable_t anim);
+
 static void select_group(apps_fragment_t *fragment, uint16_t index);
+
+static uint16_t selected_group_index(apps_fragment_t *fragment);
 
 static void grouptabs_changed_cb(lv_event_t *event);
 
@@ -236,10 +243,23 @@ static lv_obj_t *apps_view(lv_fragment_t *self, lv_obj_t *container) {
 
     lv_gridview_set_adapter(applist, &apps_adapter);
 
-    lv_obj_t *grouptabs = controller->grouptabs = lv_btnmatrix_create(view);
+    /* The tabs are as wide as this if they fit, otherwise they scroll in it. When there are none, it must not get
+     * clicks meant for the grid. */
+    lv_obj_t *tabsbar = lv_obj_create(view);
+    lv_obj_remove_style_all(tabsbar);
+    lv_obj_add_flag(tabsbar, LV_OBJ_FLAG_EVENT_BUBBLE);
+    /* It gets the keys of the tabs too */
+    lv_obj_clear_flag(tabsbar, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLL_WITH_ARROW);
+    lv_obj_set_size(tabsbar, LV_PCT(100), LV_DPX(GROUP_TABS_HEIGHT));
+    lv_obj_align(tabsbar, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_scroll_dir(tabsbar, LV_DIR_HOR);
+    lv_obj_set_scrollbar_mode(tabsbar, LV_SCROLLBAR_MODE_OFF);
+
+    lv_obj_t *grouptabs = controller->grouptabs = lv_btnmatrix_create(tabsbar);
     lv_obj_add_flag(grouptabs, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_size(grouptabs, LV_PCT(100), LV_DPX(GROUP_TABS_HEIGHT));
-    lv_obj_align(grouptabs, LV_ALIGN_TOP_MID, 0, 0);
+    /* Scrolling is up to scroll_tabs_to(), this would scroll to the ends of the tabs */
+    lv_obj_clear_flag(grouptabs, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_set_size(grouptabs, LV_PCT(100), LV_PCT(100));
     lv_obj_set_style_radius(grouptabs, 0, 0);
     lv_obj_set_style_border_width(grouptabs, 0, 0);
     lv_obj_set_style_outline_width(grouptabs, 0, 0);
@@ -702,10 +722,47 @@ static void update_groups(apps_fragment_t *fragment) {
         lv_btnmatrix_set_one_checked(tabs, true);
         lv_btnmatrix_set_btn_ctrl(tabs, selected, LV_BTNMATRIX_CTRL_CHECKED);
         lv_btnmatrix_clear_btn_ctrl(tabs, count, LV_BTNMATRIX_CTRL_CHECKABLE);
+        update_tabs_width(fragment);
+        scroll_tabs_to(fragment, selected, LV_ANIM_OFF);
     } else {
         lv_obj_add_flag(tabs, LV_OBJ_FLAG_HIDDEN);
     }
     update_grid_area(fragment);
+}
+
+/** All the tabs have the same width, don't let it be less than what the longest label needs */
+static void update_tabs_width(apps_fragment_t *fragment) {
+    lv_obj_t *tabs = fragment->grouptabs;
+    const lv_font_t *font = lv_obj_get_style_text_font(tabs, LV_PART_ITEMS);
+    lv_coord_t letter_space = lv_obj_get_style_text_letter_space(tabs, LV_PART_ITEMS);
+    lv_coord_t tab_width = 0;
+    uint16_t count = fragment->group_count + 1;
+    for (uint16_t i = 0; i < count; i++) {
+        const char *label = fragment->tab_labels[i];
+        tab_width = LV_MAX(tab_width, lv_txt_get_width(label, strlen(label), font, letter_space, LV_TEXT_FLAG_NONE));
+    }
+    tab_width += LV_DPX(GROUP_TAB_PADDING) * 2;
+    lv_obj_set_style_min_width(tabs, count * tab_width + (count - 1) * lv_obj_get_style_pad_column(tabs, 0) +
+                                     lv_obj_get_style_pad_left(tabs, 0) + lv_obj_get_style_pad_right(tabs, 0), 0);
+}
+
+/** Make a tab visible, and a part of the next one to show there are more */
+static void scroll_tabs_to(apps_fragment_t *fragment, uint16_t index, lv_anim_enable_t anim) {
+    if (fragment->groups == NULL || index > fragment->group_count) { return; }
+    lv_obj_t *tabs = fragment->grouptabs, *bar = lv_obj_get_parent(tabs);
+    lv_obj_update_layout(bar);
+    const lv_area_t *tab = &((lv_btnmatrix_t *) tabs)->button_areas[index];
+    lv_coord_t margin = lv_area_get_width(tab) / 2, bar_width = lv_obj_get_width(bar);
+    /* It may be still scrolling */
+    lv_point_t scroll;
+    lv_obj_get_scroll_end(bar, &scroll);
+    lv_coord_t x = scroll.x;
+    x = LV_MAX(x, tab->x2 + margin - bar_width);
+    x = LV_MIN(x, tab->x1 - margin);
+    x = LV_CLAMP(0, x, lv_obj_get_width(tabs) - bar_width);
+    if (x != scroll.x) {
+        lv_obj_scroll_to_x(bar, x, anim);
+    }
 }
 
 /** What the grid has to show for the current group or search */
@@ -746,6 +803,7 @@ static void select_group(apps_fragment_t *fragment, uint16_t index) {
     if (index >= fragment->group_count) { return; }
     const char *group = index > 0 ? fragment->groups[index] : NULL;
     lv_btnmatrix_set_btn_ctrl(fragment->grouptabs, index, LV_BTNMATRIX_CTRL_CHECKED);
+    scroll_tabs_to(fragment, index, LV_ANIM_ON);
     if (group == NULL ? fragment->selected_group == NULL :
         fragment->selected_group != NULL && strcmp(group, fragment->selected_group) == 0) {
         return;
@@ -793,6 +851,7 @@ static void close_search(apps_fragment_t *fragment) {
     lv_obj_add_flag(fragment->searchkeys, LV_OBJ_FLAG_HIDDEN);
     if (fragment->groups != NULL) {
         lv_obj_clear_flag(fragment->grouptabs, LV_OBJ_FLAG_HIDDEN);
+        scroll_tabs_to(fragment, selected_group_index(fragment), LV_ANIM_OFF);
     }
 }
 
@@ -856,6 +915,11 @@ static void grouptabs_changed_cb(lv_event_t *event) {
     apps_fragment_t *fragment = lv_event_get_user_data(event);
     uint16_t index = lv_btnmatrix_get_selected_btn(fragment->grouptabs);
     if (index == LV_BTNMATRIX_BTN_NONE) { return; }
+    if (lv_indev_get_scroll_obj(lv_indev_get_act()) != NULL) {
+        /* Released after dragging the tabs, not a click */
+        lv_btnmatrix_set_btn_ctrl(fragment->grouptabs, selected_group_index(fragment), LV_BTNMATRIX_CTRL_CHECKED);
+        return;
+    }
     if (index == fragment->group_count) {
         open_search(fragment);
     } else {
@@ -870,6 +934,7 @@ static void grouptabs_key_cb(lv_event_t *event) {
     switch (lv_event_get_key(event)) {
         case LV_KEY_LEFT:
         case LV_KEY_RIGHT:
+            scroll_tabs_to(fragment, index, LV_ANIM_ON);
             select_group(fragment, index);
             break;
         case LV_KEY_ENTER:
@@ -881,6 +946,8 @@ static void grouptabs_key_cb(lv_event_t *event) {
             break;
         case LV_KEY_DOWN:
             lv_group_focus_obj(fragment->applist);
+            /* The focus may have been on the search */
+            scroll_tabs_to(fragment, selected_group_index(fragment), LV_ANIM_ON);
             break;
         case LV_KEY_BACKSPACE:
             open_search(fragment);
