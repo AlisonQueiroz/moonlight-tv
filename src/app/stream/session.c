@@ -156,6 +156,11 @@ void session_toggle_vmouse(session_t *session) {
     session_input_set_vmouse_active(&session->input.vmouse, value);
 }
 
+void session_quit_combo_held(session_t *session) {
+    if (session == NULL) { return; }
+    stream_input_quit_combo_held(&session->input);
+}
+
 void session_screen_keyboard_opened(session_t *session) {
     session_input_screen_keyboard_opened(&session->input);
 }

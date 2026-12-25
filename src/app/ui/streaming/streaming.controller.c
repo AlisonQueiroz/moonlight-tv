@@ -212,6 +212,10 @@ static bool on_event(lv_fragment_t *self, int code, void *userdata) {
             show_overlay(controller);
             return true;
         }
+        case USER_QUIT_COMBO_HELD: {
+            session_quit_combo_held(controller->global->session);
+            return true;
+        }
         case USER_SIZE_CHANGED: {
             update_buttons_layout(controller);
             streaming_overlay_resized(controller);

@@ -77,6 +77,9 @@ void stream_input_handle_text(stream_input_t *input, const SDL_TextInputEvent *e
 
 void stream_input_handle_cbutton(stream_input_t *input, const SDL_ControllerButtonEvent *event);
 
+/** The combo that opens the overlay is still pressed after a while */
+void stream_input_quit_combo_held(stream_input_t *input);
+
 void stream_input_handle_caxis(stream_input_t *input, const SDL_ControllerAxisEvent *event);
 
 void stream_input_handle_csensor(stream_input_t *input, const SDL_ControllerSensorEvent *event);

@@ -88,6 +88,8 @@ bool session_has_input(session_t *session);
 
 void session_toggle_vmouse(session_t *session);
 
+void session_quit_combo_held(session_t *session);
+
 void session_screen_keyboard_opened(session_t *session);
 
 void session_screen_keyboard_closed(session_t *session);

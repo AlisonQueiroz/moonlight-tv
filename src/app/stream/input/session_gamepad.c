@@ -13,6 +13,8 @@
 #include "logging.h"
 
 #define QUIT_BUTTONS (PLAY_FLAG | BACK_FLAG | LB_FLAG | RB_FLAG)
+/* Pressing the combo opens the overlay, holding it for this long quits the game */
+#define QUIT_COMBO_HOLD_MS 1500
 #define GAMEPAD_COMBO_VMOUSE (LB_FLAG | RS_CLK_FLAG)
 
 #define TOUCHPAD_SECONDARY_CORNER 0.75f
@@ -53,11 +55,15 @@ struct session_input_touchpad_t {
 };
 
 static bool quit_combo_pressed = false;
+static SDL_TimerID quit_combo_timer = 0;
+static const app_gamepad_state_t *quit_combo_gamepad = NULL;
 static bool vmouse_combo_pressed = false;
 
 static void release_buttons(stream_input_t *input, app_gamepad_state_t *gamepad);
 
 static bool gamepad_combo_check(int buttons, short combo);
+
+static Uint32 quit_combo_timer_callback(Uint32 interval, void *param);
 
 static bool sensor_state_needs_update(const app_gamepad_sensor_state_t *state, uint32_t timestamp,
                                       const float data[3]);
@@ -240,8 +246,17 @@ void stream_input_handle_cbutton(stream_input_t *input, const SDL_ControllerButt
 
     if (gamepad_combo_check(gamepad->buttons, QUIT_BUTTONS)) {
         quit_combo_pressed = true;
+        if (quit_combo_timer == 0) {
+            quit_combo_gamepad = gamepad;
+            quit_combo_timer = SDL_AddTimer(QUIT_COMBO_HOLD_MS, quit_combo_timer_callback, NULL);
+        }
         return;
-    } else if (gamepad_combo_check(gamepad->buttons, GAMEPAD_COMBO_VMOUSE)) {
+    }
+    if (quit_combo_timer != 0 && quit_combo_gamepad == gamepad) {
+        SDL_RemoveTimer(quit_combo_timer);
+        quit_combo_timer = 0;
+    }
+    if (gamepad_combo_check(gamepad->buttons, GAMEPAD_COMBO_VMOUSE)) {
         vmouse_combo_pressed = true;
         return;
     }
@@ -832,6 +847,28 @@ static float touchpad_aspect(const app_gamepad_state_t *gamepad) {
         }
     }
     return 9.0f / 16.0f;
+}
+
+void stream_input_quit_combo_held(stream_input_t *input) {
+    /* Released just before this event was handled */
+    if (quit_combo_timer == 0) { return; }
+    quit_combo_timer = 0;
+    quit_combo_pressed = false;
+    /* The stream will be gone when the buttons are released, don't let them be pressed in the next one */
+    for (int i = 0, j = app_input_get_max_gamepads(input->input); i < j; ++i) {
+        app_gamepad_state_t *gamepad = app_input_gamepad_state_by_index(input->input, i);
+        if (gamepad != NULL && gamepad_combo_check(gamepad->buttons, QUIT_BUTTONS)) {
+            release_buttons(input, gamepad);
+        }
+    }
+    session_interrupt(input->session, true, STREAMING_INTERRUPT_USER);
+}
+
+static Uint32 quit_combo_timer_callback(Uint32 interval, void *param) {
+    (void) interval;
+    (void) param;
+    bus_pushevent(USER_QUIT_COMBO_HELD, NULL, NULL);
+    return 0;
 }
 
 static void release_buttons(stream_input_t *input, app_gamepad_state_t *gamepad) {
