@@ -1,6 +1,7 @@
 #include "e2e_base.h"
 #include "lv_gridview.h"
 #include "ui/launcher/appgroups.h"
+#include "ui/launcher/appsearch.h"
 #include "ui/launcher/apps.controller.h"
 #include "ui/launcher/launcher.controller.h"
 
@@ -30,6 +31,7 @@ static void open_apps(void) {
     lv_fragment_manager_replace(fragment->child_manager, &apps->base, &fragment->obj);
     lv_group_add_obj(launcher->detail_group, apps->applist);
     lv_group_add_obj(launcher->detail_group, apps->grouptabs);
+    lv_group_add_obj(launcher->detail_group, apps->searchkeys);
     app_input_set_group(&app.ui.input, launcher->detail_group);
     waitFor(50);
 }
@@ -55,7 +57,7 @@ static void load(const char *names[], int hidden_from) {
     /* There's no host in the tests, so the view never gets to the state that shows the list */
     lv_obj_clear_flag(apps->applist, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(apps->appload, LV_OBJ_FLAG_HIDDEN);
-    if (apps->groups != NULL) { lv_obj_clear_flag(apps->grouptabs, LV_OBJ_FLAG_HIDDEN); }
+    if (apps->groups != NULL && !apps->searching) { lv_obj_clear_flag(apps->grouptabs, LV_OBJ_FLAG_HIDDEN); }
     waitFor(100);
 }
 
@@ -139,7 +141,8 @@ void test_groups_filter_with_keys(void) {
     TEST_ASSERT_EQUAL_INT(0, lv_gridview_get_focused_index(apps->applist));
     screenshot("sega");
 
-    /* Shoulder buttons */
+    /* Shoulder buttons, they always leave the first app selected */
+    lv_gridview_focus(apps->applist, -1);
     key(SDLK_HOME);
     TEST_ASSERT_EQUAL_STRING("Nintendo", apps->selected_group);
     TEST_ASSERT_EQUAL_INT(0, lv_gridview_get_focused_index(apps->applist));
@@ -172,6 +175,93 @@ void test_group_gone_shows_everything(void) {
     TEST_ASSERT_NOT_NULL(apps->groups);
 }
 
+/* Only the first row goes to the tabs */
+void test_up_moves_in_grid_first(void) {
+    open_apps();
+    load(grouped, -1);
+    lv_group_focus_obj(apps->applist);
+    lv_gridview_focus(apps->applist, 1);
+    key(SDLK_DOWN);
+    TEST_ASSERT_EQUAL_INT(6, lv_gridview_get_focused_index(apps->applist));
+    key(SDLK_UP);
+    TEST_ASSERT_EQUAL_PTR(apps->applist, lv_group_get_focused(launcher->detail_group));
+    TEST_ASSERT_EQUAL_INT(1, lv_gridview_get_focused_index(apps->applist));
+    /* The second row has 2 items */
+    lv_gridview_focus(apps->applist, 4);
+    key(SDLK_DOWN);
+    TEST_ASSERT_EQUAL_INT(6, lv_gridview_get_focused_index(apps->applist));
+    key(SDLK_UP);
+    key(SDLK_UP);
+    TEST_ASSERT_EQUAL_PTR(apps->grouptabs, lv_group_get_focused(launcher->detail_group));
+}
+
+void test_search_matches(void) {
+    TEST_ASSERT_TRUE(app_search_matches("Steam | ABZ\u00db", "ABZU"));
+    TEST_ASSERT_TRUE(app_search_matches("Nintendo | Wii - Mario Kart Wii", "mario WII"));
+    TEST_ASSERT_TRUE(app_search_matches("Pok\u00e9mon", "POKEMON "));
+    TEST_ASSERT_FALSE(app_search_matches("Pok\u00e9mon", "POKEMON X"));
+    TEST_ASSERT_TRUE(app_search_matches("Anything", ""));
+}
+
+void test_search(void) {
+    open_apps();
+    load(grouped, -1);
+    lv_group_focus_obj(apps->applist);
+    lv_gridview_focus(apps->applist, 0);
+    key(SDLK_END);
+    key(SDLK_END);
+    key(SDLK_UP);
+    key(SDLK_RIGHT);
+    key(SDLK_RIGHT);
+    TEST_ASSERT_EQUAL_STRING("Steam", apps->selected_group);
+    key(SDLK_RETURN);
+    TEST_ASSERT_TRUE(apps->searching);
+    TEST_ASSERT_EQUAL_PTR(apps->searchkeys, lv_group_get_focused(launcher->detail_group));
+    TEST_ASSERT_EQUAL_STRING("", apps->search_query);
+
+    /* D is below E, G is 2 to its right */
+    key(SDLK_DOWN);
+    key(SDLK_RIGHT);
+    key(SDLK_RIGHT);
+    key(SDLK_RIGHT);
+    key(SDLK_RIGHT);
+    key(SDLK_RETURN);
+    TEST_ASSERT_EQUAL_STRING("G", apps->search_query);
+    screenshot("search");
+    assert_titles((const char *[]) {"GBA - Pokemon Emerald", "SNES - Donkey Kong Country 3 - Dixie Kong's Double Trouble!",
+                                    "Golden Axe", "Streets of Rage 2", NULL});
+    /* Refreshing the list keeps the search */
+    load(grouped, -1);
+    TEST_ASSERT_EQUAL_PTR(apps->searchkeys, lv_group_get_focused(launcher->detail_group));
+    TEST_ASSERT_NULL(lv_gridview_get_item_view(apps->applist, 4));
+
+    key(SDLK_UP);
+    key(SDLK_UP);
+    key(SDLK_UP);
+    TEST_ASSERT_EQUAL_PTR(apps->applist, lv_group_get_focused(launcher->detail_group));
+    TEST_ASSERT_EQUAL_INT(0, lv_gridview_get_focused_index(apps->applist));
+    key(SDLK_DOWN);
+    TEST_ASSERT_EQUAL_PTR(apps->searchkeys, lv_group_get_focused(launcher->detail_group));
+    key(SDLK_BACKSPACE);
+    TEST_ASSERT_EQUAL_STRING("", apps->search_query);
+    TEST_ASSERT_NOT_NULL(lv_gridview_get_item_view(apps->applist, 4));
+
+    /* Back to the group */
+    key(SDLK_ESCAPE);
+    TEST_ASSERT_FALSE(apps->searching);
+    TEST_ASSERT_EQUAL_PTR(apps->applist, lv_group_get_focused(launcher->detail_group));
+    assert_titles((const char *[]) {"Cuphead", NULL});
+    TEST_ASSERT_FALSE(lv_obj_has_flag(apps->grouptabs, LV_OBJ_FLAG_HIDDEN));
+
+    /* Without groups there are no tabs, but there's still the button */
+    load(plain, -1);
+    key(SDLK_BACKSPACE);
+    TEST_ASSERT_TRUE(apps->searching);
+    key(SDLK_ESCAPE);
+    assert_titles(plain);
+    TEST_ASSERT_EQUAL_INT(lv_obj_get_height(lv_obj_get_parent(apps->applist)), lv_obj_get_height(apps->applist));
+}
+
 void initSettings(app_settings_t *settings) {
     settings->fullscreen = false;
     settings->window_state = (window_state_t) {.w = 1280, .h = 720};
@@ -183,5 +273,8 @@ int main() {
     RUN_TEST(test_no_groups_no_tabs);
     RUN_TEST(test_groups_filter_with_keys);
     RUN_TEST(test_group_gone_shows_everything);
+    RUN_TEST(test_up_moves_in_grid_first);
+    RUN_TEST(test_search_matches);
+    RUN_TEST(test_search);
     return UNITY_END();
 }

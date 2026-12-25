@@ -225,6 +225,18 @@ msgstr ""
 msgid "All"
 msgstr "Todos"
 
+#: src/app/ui/launcher/apps.controller.c
+msgid "Search"
+msgstr "Buscar"
+
+#: src/app/ui/launcher/apps.controller.c
+msgid "Space"
+msgstr "Espaço"
+
+#: src/app/ui/launcher/apps.controller.c
+msgid "Delete"
+msgstr "Apagar"
+
 #. Use list button for normal container
 #: src/app/ui/launcher/launcher.view.c:107
 msgid "Add computer"

@@ -36,9 +36,16 @@ typedef struct {
     apploader_list_t *grid_apps;
     char **groups;
     char *selected_group;
+    /* Labels of the tabs: groups, then search */
+    const char **tab_labels;
+    uint16_t group_count;
+    /* While searching, the grid shows matching apps of all groups instead */
+    bool searching;
+    char search_query[32];
     const char *apploader_error;
 
     lv_obj_t *grouptabs;
+    lv_obj_t *searchbox, *searchkeys;
     lv_obj_t *applist, *appload, *apperror;
     lv_obj_t *errortitle, *errorhint, *errordetail;
     lv_obj_t *actions;

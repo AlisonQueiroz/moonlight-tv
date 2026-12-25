@@ -9,6 +9,7 @@
 #include "ui/streaming/streaming.controller.h"
 
 #include "appgroups.h"
+#include "appsearch.h"
 #include "coverloader.h"
 #include "backend/apploader/apploader.h"
 #include <errors.h>
@@ -24,6 +25,12 @@
 #include "ui/common/progress_dialog.h"
 
 #define GROUP_TABS_HEIGHT 48
+#define SEARCH_KEYS_HEIGHT 150
+
+/* Positions in the search keys: 10 digits, then letters */
+#define SEARCH_KEY_FIRST 10
+#define SEARCH_KEY_SPACE 36
+#define SEARCH_KEY_DELETE 37
 
 typedef void (*action_cb_t)(apps_fragment_t *controller, lv_obj_t *buttons, uint16_t index);
 
@@ -127,6 +134,22 @@ static void grouptabs_key_cb(lv_event_t *event);
 
 static void applist_key_cb(lv_event_t *event);
 
+static apploader_list_t *create_grid_apps(apps_fragment_t *fragment);
+
+static void update_grid_area(apps_fragment_t *fragment);
+
+static void create_search_view(apps_fragment_t *fragment, lv_obj_t *view);
+
+static void close_search(apps_fragment_t *fragment);
+
+static void update_searchbox(apps_fragment_t *fragment);
+
+static void searchkeys_changed_cb(lv_event_t *event);
+
+static void searchkeys_key_cb(lv_event_t *event);
+
+static void search_cancel_cb(lv_event_t *event);
+
 static void show_progress(apps_fragment_t *fragment);
 
 static void show_ok(apps_fragment_t *fragment);
@@ -187,6 +210,7 @@ static void apps_controller_dtor(lv_fragment_t *self) {
         apploader_list_free(fragment->apploader_apps);
     }
     app_groups_free(fragment->groups);
+    free(fragment->tab_labels);
     free(fragment->selected_group);
 }
 
@@ -226,6 +250,8 @@ static lv_obj_t *apps_view(lv_fragment_t *self, lv_obj_t *container) {
     lv_obj_set_style_pad_bottom(grouptabs, LV_DPX(4), 0);
     lv_obj_set_style_pad_gap(grouptabs, LV_DPX(8), 0);
     lv_obj_set_style_text_font(grouptabs, lv_theme_get_font_small(grouptabs), LV_PART_ITEMS);
+
+    create_search_view(controller, view);
 
     lv_obj_t *appload = controller->appload = lv_spinner_create(view, 1000, 60);
     launcher_fragment_t *parent_controller = (launcher_fragment_t *) lv_fragment_get_parent(&controller->base);
@@ -270,6 +296,41 @@ static lv_obj_t *apps_view(lv_fragment_t *self, lv_obj_t *container) {
     return view;
 }
 
+static void create_search_view(apps_fragment_t *fragment, lv_obj_t *view) {
+    lv_obj_t *searchbox = fragment->searchbox = lv_label_create(view);
+    lv_obj_add_flag(searchbox, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_long_mode(searchbox, LV_LABEL_LONG_CLIP);
+    lv_obj_set_size(searchbox, LV_PCT(100), LV_DPX(GROUP_TABS_HEIGHT));
+    lv_obj_align(searchbox, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_style_pad_hor(searchbox, LV_DPX(24), 0);
+    lv_obj_set_style_pad_top(searchbox, LV_DPX(16), 0);
+
+    static const char *keys[] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "\n",
+                                 "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "\n",
+                                 "A", "S", "D", "F", "G", "H", "J", "K", "L", "\n",
+                                 "Z", "X", "C", "V", "B", "N", "M", translatable("Space"), translatable("Delete"), ""};
+    static const char *labels[sizeof(keys) / sizeof(keys[0])];
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        labels[i] = strlen(keys[i]) > 1 ? locstr(keys[i]) : keys[i];
+    }
+    lv_obj_t *searchkeys = fragment->searchkeys = lv_btnmatrix_create(view);
+    lv_obj_add_flag(searchkeys, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_size(searchkeys, LV_PCT(100), LV_DPX(SEARCH_KEYS_HEIGHT));
+    lv_obj_align(searchkeys, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_radius(searchkeys, 0, 0);
+    lv_obj_set_style_border_width(searchkeys, 0, 0);
+    lv_obj_set_style_outline_width(searchkeys, 0, 0);
+    lv_obj_set_style_outline_width(searchkeys, 0, LV_STATE_FOCUS_KEY);
+    lv_obj_set_style_pad_hor(searchkeys, LV_DPX(24), 0);
+    lv_obj_set_style_pad_ver(searchkeys, LV_DPX(8), 0);
+    lv_obj_set_style_pad_gap(searchkeys, LV_DPX(6), 0);
+    lv_obj_set_style_text_font(searchkeys, lv_theme_get_font_small(searchkeys), LV_PART_ITEMS);
+    lv_btnmatrix_set_map(searchkeys, labels);
+    lv_btnmatrix_set_btn_ctrl_all(searchkeys, LV_BTNMATRIX_CTRL_CLICK_TRIG | LV_BTNMATRIX_CTRL_NO_REPEAT);
+    lv_btnmatrix_set_btn_width(searchkeys, SEARCH_KEY_SPACE, 2);
+    lv_btnmatrix_set_btn_width(searchkeys, SEARCH_KEY_DELETE, 2);
+}
+
 static void on_view_created(lv_fragment_t *self, lv_obj_t *view) {
     LV_UNUSED(view);
     apps_fragment_t *controller = (apps_fragment_t *) self;
@@ -284,6 +345,10 @@ static void on_view_created(lv_fragment_t *self, lv_obj_t *view) {
     lv_obj_add_event_cb(applist, applist_key_cb, LV_EVENT_KEY, controller);
     lv_obj_add_event_cb(controller->grouptabs, grouptabs_changed_cb, LV_EVENT_VALUE_CHANGED, controller);
     lv_obj_add_event_cb(controller->grouptabs, grouptabs_key_cb, LV_EVENT_KEY, controller);
+    lv_obj_add_event_cb(applist, search_cancel_cb, LV_EVENT_CANCEL, controller);
+    lv_obj_add_event_cb(controller->searchkeys, searchkeys_changed_cb, LV_EVENT_VALUE_CHANGED, controller);
+    lv_obj_add_event_cb(controller->searchkeys, searchkeys_key_cb, LV_EVENT_KEY | LV_EVENT_PREPROCESS, controller);
+    lv_obj_add_event_cb(controller->searchkeys, search_cancel_cb, LV_EVENT_CANCEL, controller);
     lv_obj_add_event_cb(controller->actions, actions_click_cb, LV_EVENT_VALUE_CHANGED, controller);
 
     update_grid_config(controller);
@@ -330,6 +395,7 @@ static void on_destroy_view(lv_fragment_t *self, lv_obj_t *view) {
     current_instance = NULL;
     apps_fragment_t *controller = (apps_fragment_t *) self;
     controller->show_hidden_apps = false;
+    controller->searching = false;
     pcmanager_unregister_listener(pcmanager, &pc_listeners);
     coverloader_unref(controller->coverloader);
 }
@@ -487,6 +553,7 @@ static void update_view_state(apps_fragment_t *controller) {
 }
 
 static void show_progress(apps_fragment_t *fragment) {
+    close_search(fragment);
     lv_obj_add_flag(fragment->grouptabs, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(fragment->applist, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(fragment->apperror, LV_OBJ_FLAG_HIDDEN);
@@ -499,7 +566,7 @@ static void show_progress(apps_fragment_t *fragment) {
 }
 
 static void show_ok(apps_fragment_t *fragment) {
-    if (fragment->groups != NULL) {
+    if (fragment->groups != NULL && !fragment->searching) {
         lv_obj_clear_flag(fragment->grouptabs, LV_OBJ_FLAG_HIDDEN);
     }
     lv_obj_clear_flag(fragment->applist, LV_OBJ_FLAG_HIDDEN);
@@ -508,14 +575,16 @@ static void show_ok(apps_fragment_t *fragment) {
     lv_obj_add_flag(fragment->actions, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_state(fragment->actions, LV_STATE_DISABLED);
 
-    /* This runs every time the app list is refreshed, don't take the focus from the tabs then */
+    /* This runs every time the app list is refreshed, don't take the focus from the tabs or search then */
     lv_obj_t *focused = lv_group_get_focused(lv_obj_get_group(fragment->applist));
-    if (focused != fragment->applist && (focused != fragment->grouptabs || fragment->groups == NULL)) {
+    if (focused != fragment->applist && (focused != fragment->grouptabs || fragment->groups == NULL) &&
+        (focused != fragment->searchkeys || !fragment->searching)) {
         lv_group_focus_obj(fragment->applist);
     }
 }
 
 static void show_error(apps_fragment_t *fragment, const char *title, const char *hint, const char *detail) {
+    close_search(fragment);
     lv_obj_add_flag(fragment->grouptabs, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(fragment->appload, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(fragment->apperror, LV_OBJ_FLAG_HIDDEN);
@@ -541,7 +610,7 @@ static void appload_loaded(apploader_list_t *apps, void *userdata) {
     apploader_list_t *old_apps = fragment->apploader_apps, *old_grid_apps = fragment->grid_apps;
     fragment->apploader_apps = apps;
     update_groups(fragment);
-    apploader_list_t *grid_apps = fragment->grid_apps = app_group_list(apps, fragment->selected_group);
+    apploader_list_t *grid_apps = fragment->grid_apps = create_grid_apps(fragment);
     int num_changes = -1;
     lv_gridview_data_change_t *changes = apps_list_detect_change(old_grid_apps, grid_apps, &num_changes);
     if (num_changes == 0 && changes == NULL && old_grid_apps != NULL &&
@@ -567,6 +636,9 @@ static void appload_loaded(apploader_list_t *apps, void *userdata) {
     }
     free(old_grid_apps);
     apploader_list_free(old_apps);
+    if (fragment->searching) {
+        update_searchbox(fragment);
+    }
     update_view_state(fragment);
 
     if (fragment->def_app > 0 && !fragment->def_app_launched) {
@@ -610,39 +682,47 @@ static void update_groups(apps_fragment_t *fragment) {
         return;
     }
     static const char *no_groups[] = {""};
-    lv_btnmatrix_set_map(tabs, groups != NULL ? (const char **) groups : no_groups);
+    const char **old_labels = fragment->tab_labels;
+    fragment->tab_labels = NULL;
+    if (groups != NULL) {
+        fragment->tab_labels = calloc(count + 2, sizeof(char *));
+        memcpy(fragment->tab_labels, groups, count * sizeof(char *));
+        fragment->tab_labels[count] = locstr("Search");
+        fragment->tab_labels[count + 1] = "";
+    }
+    lv_btnmatrix_set_map(tabs, groups != NULL ? fragment->tab_labels : no_groups);
     fragment->groups = groups;
+    fragment->group_count = count;
+    free(old_labels);
     app_groups_free(old_groups);
 
-    lv_coord_t tabs_height = 0;
     if (groups != NULL) {
         lv_btnmatrix_set_btn_ctrl_all(tabs, LV_BTNMATRIX_CTRL_CHECKABLE | LV_BTNMATRIX_CTRL_NO_REPEAT |
                                             LV_BTNMATRIX_CTRL_CLICK_TRIG);
         lv_btnmatrix_set_one_checked(tabs, true);
         lv_btnmatrix_set_btn_ctrl(tabs, selected, LV_BTNMATRIX_CTRL_CHECKED);
-        tabs_height = LV_DPX(GROUP_TABS_HEIGHT);
+        lv_btnmatrix_clear_btn_ctrl(tabs, count, LV_BTNMATRIX_CTRL_CHECKABLE);
     } else {
         lv_obj_add_flag(tabs, LV_OBJ_FLAG_HIDDEN);
     }
-    lv_obj_set_height(fragment->applist, lv_obj_get_height(lv_obj_get_parent(fragment->applist)) - tabs_height);
-    lv_obj_align(fragment->applist, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_update_layout(fragment->applist);
+    update_grid_area(fragment);
 }
 
-static void select_group(apps_fragment_t *fragment, uint16_t index) {
-    if (fragment->groups == NULL) { return; }
-    const char *group = index > 0 ? fragment->groups[index] : NULL;
-    lv_btnmatrix_set_btn_ctrl(fragment->grouptabs, index, LV_BTNMATRIX_CTRL_CHECKED);
-    if (group == NULL ? fragment->selected_group == NULL :
-        fragment->selected_group != NULL && strcmp(group, fragment->selected_group) == 0) {
-        return;
+/** What the grid has to show for the current group or search */
+static apploader_list_t *create_grid_apps(apps_fragment_t *fragment) {
+    if (fragment->searching) {
+        return app_search_list(fragment->apploader_apps, fragment->search_query);
     }
-    free(fragment->selected_group);
-    fragment->selected_group = group != NULL ? strdup(group) : NULL;
+    return app_group_list(fragment->apploader_apps, fragment->selected_group);
+}
 
+/** Show other apps in the grid, from the start */
+static void reset_grid(apps_fragment_t *fragment) {
+    if (fragment->apploader_apps == NULL) { return; }
     apploader_list_t *old_grid_apps = fragment->grid_apps;
-    fragment->grid_apps = app_group_list(fragment->apploader_apps, group);
-    bool applist_focused = lv_gridview_get_focused_index(fragment->applist) >= 0;
+    fragment->grid_apps = create_grid_apps(fragment);
+    /* It may be focused without having any item selected yet */
+    bool applist_focused = lv_group_get_focused(lv_obj_get_group(fragment->applist)) == fragment->applist;
     lv_gridview_focus(fragment->applist, -1);
     lv_obj_scroll_to_y(fragment->applist, 0, LV_ANIM_OFF);
     lv_gridview_set_data(fragment->applist, fragment->grid_apps);
@@ -653,6 +733,28 @@ static void select_group(apps_fragment_t *fragment, uint16_t index) {
     free(old_grid_apps);
 }
 
+/** Fit the grid between the tabs or search box, and the search keys */
+static void update_grid_area(apps_fragment_t *fragment) {
+    lv_coord_t top = fragment->searching || fragment->groups != NULL ? LV_DPX(GROUP_TABS_HEIGHT) : 0;
+    lv_coord_t bottom = fragment->searching ? LV_DPX(SEARCH_KEYS_HEIGHT) : 0;
+    lv_obj_set_height(fragment->applist, lv_obj_get_height(lv_obj_get_parent(fragment->applist)) - top - bottom);
+    lv_obj_align(fragment->applist, LV_ALIGN_TOP_MID, 0, top);
+    lv_obj_update_layout(fragment->applist);
+}
+
+static void select_group(apps_fragment_t *fragment, uint16_t index) {
+    if (index >= fragment->group_count) { return; }
+    const char *group = index > 0 ? fragment->groups[index] : NULL;
+    lv_btnmatrix_set_btn_ctrl(fragment->grouptabs, index, LV_BTNMATRIX_CTRL_CHECKED);
+    if (group == NULL ? fragment->selected_group == NULL :
+        fragment->selected_group != NULL && strcmp(group, fragment->selected_group) == 0) {
+        return;
+    }
+    free(fragment->selected_group);
+    fragment->selected_group = group != NULL ? strdup(group) : NULL;
+    reset_grid(fragment);
+}
+
 static uint16_t selected_group_index(apps_fragment_t *fragment) {
     uint16_t index = 0;
     while (fragment->selected_group != NULL && strcmp(fragment->groups[index], fragment->selected_group) != 0) {
@@ -661,10 +763,102 @@ static uint16_t selected_group_index(apps_fragment_t *fragment) {
     return index;
 }
 
+static void update_searchbox(apps_fragment_t *fragment) {
+    lv_label_set_text_fmt(fragment->searchbox, "%s: %s_  (%d)", locstr("Search"), fragment->search_query,
+                          adapter_item_count(fragment->applist, fragment->grid_apps));
+}
+
+static void open_search(apps_fragment_t *fragment) {
+    if (fragment->searching || fragment->apploader_apps == NULL) { return; }
+    fragment->searching = true;
+    fragment->search_query[0] = '\0';
+    lv_obj_add_flag(fragment->grouptabs, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(fragment->searchbox, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(fragment->searchkeys, LV_OBJ_FLAG_HIDDEN);
+    lv_group_focus_obj(fragment->searchkeys);
+    lv_btnmatrix_set_selected_btn(fragment->searchkeys, SEARCH_KEY_FIRST);
+    update_grid_area(fragment);
+    reset_grid(fragment);
+    update_searchbox(fragment);
+}
+
+static void close_search(apps_fragment_t *fragment) {
+    if (!fragment->searching) { return; }
+    fragment->searching = false;
+    lv_obj_add_flag(fragment->searchbox, LV_OBJ_FLAG_HIDDEN);
+    update_grid_area(fragment);
+    reset_grid(fragment);
+    /* Move the focus before hiding what has it */
+    lv_group_focus_obj(fragment->applist);
+    lv_obj_add_flag(fragment->searchkeys, LV_OBJ_FLAG_HIDDEN);
+    if (fragment->groups != NULL) {
+        lv_obj_clear_flag(fragment->grouptabs, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void search_type(apps_fragment_t *fragment, const char *text) {
+    char *query = fragment->search_query;
+    size_t len = strlen(query);
+    if (text == NULL) {
+        if (len == 0) { return; }
+        query[len - 1] = '\0';
+    } else if (len + strlen(text) < sizeof(fragment->search_query)) {
+        strcat(query, text);
+    } else {
+        return;
+    }
+    reset_grid(fragment);
+    update_searchbox(fragment);
+    if (adapter_item_count(fragment->applist, fragment->grid_apps) == 0) {
+        lv_group_focus_obj(fragment->searchkeys);
+    }
+}
+
+static void searchkeys_changed_cb(lv_event_t *event) {
+    apps_fragment_t *fragment = lv_event_get_user_data(event);
+    uint16_t index = lv_btnmatrix_get_selected_btn(fragment->searchkeys);
+    if (index == LV_BTNMATRIX_BTN_NONE) { return; }
+    if (index == SEARCH_KEY_DELETE) {
+        search_type(fragment, NULL);
+    } else {
+        search_type(fragment, index == SEARCH_KEY_SPACE ? " " : lv_btnmatrix_get_btn_text(fragment->searchkeys, index));
+    }
+}
+
+/** Runs before the button matrix moves its selection, to know when it was in the first row already */
+static void searchkeys_key_cb(lv_event_t *event) {
+    apps_fragment_t *fragment = lv_event_get_user_data(event);
+    switch (lv_event_get_key(event)) {
+        case LV_KEY_UP:
+            if (lv_btnmatrix_get_selected_btn(fragment->searchkeys) < SEARCH_KEY_FIRST &&
+                adapter_item_count(fragment->applist, fragment->grid_apps) > 0) {
+                lv_group_focus_obj(fragment->applist);
+                lv_event_stop_processing(event);
+            }
+            break;
+        case LV_KEY_DEL:
+        case LV_KEY_BACKSPACE:
+            search_type(fragment, NULL);
+            break;
+        default:
+            break;
+    }
+}
+
+static void search_cancel_cb(lv_event_t *event) {
+    apps_fragment_t *fragment = lv_event_get_user_data(event);
+    if (!fragment->searching || event->target != event->current_target) { return; }
+    lv_event_stop_bubbling(event);
+    close_search(fragment);
+}
+
 static void grouptabs_changed_cb(lv_event_t *event) {
     apps_fragment_t *fragment = lv_event_get_user_data(event);
     uint16_t index = lv_btnmatrix_get_selected_btn(fragment->grouptabs);
-    if (index != LV_BTNMATRIX_BTN_NONE) {
+    if (index == LV_BTNMATRIX_BTN_NONE) { return; }
+    if (index == fragment->group_count) {
+        open_search(fragment);
+    } else {
         select_group(fragment, index);
     }
 }
@@ -672,26 +866,57 @@ static void grouptabs_changed_cb(lv_event_t *event) {
 static void grouptabs_key_cb(lv_event_t *event) {
     apps_fragment_t *fragment = lv_event_get_user_data(event);
     if (fragment->groups == NULL) { return; }
+    uint16_t index = lv_btnmatrix_get_selected_btn(fragment->grouptabs);
     switch (lv_event_get_key(event)) {
         case LV_KEY_LEFT:
         case LV_KEY_RIGHT:
-            select_group(fragment, lv_btnmatrix_get_selected_btn(fragment->grouptabs));
+            select_group(fragment, index);
+            break;
+        case LV_KEY_ENTER:
+            /* Search is opened when the key is released */
+            if (index == fragment->group_count) { break; }
+            /* Or releasing it would launch an app */
+            lv_indev_wait_release(lv_indev_get_act());
+            lv_group_focus_obj(fragment->applist);
             break;
         case LV_KEY_DOWN:
-        case LV_KEY_ENTER:
             lv_group_focus_obj(fragment->applist);
+            break;
+        case LV_KEY_BACKSPACE:
+            open_search(fragment);
             break;
         default:
             break;
     }
 }
 
-/** The grid stops the event when it moves its focus, so this only gets what it didn't handle */
 static void applist_key_cb(lv_event_t *event) {
     apps_fragment_t *fragment = lv_event_get_user_data(event);
-    if (fragment->groups == NULL || event->target != event->current_target) { return; }
+    /* This gets called even if the grid has moved its focus, but it stops the event then */
+    if (event->stop_processing || event->target != event->current_target) { return; }
+    uint32_t key = lv_event_get_key(event);
+    int focused = lv_gridview_get_focused_index(fragment->applist);
+    int count = adapter_item_count(fragment->applist, fragment->grid_apps);
+    if (key == LV_KEY_DOWN && focused >= 0 && focused / fragment->col_count < (count - 1) / fragment->col_count) {
+        /* The last row is shorter */
+        lv_gridview_focus(fragment->applist, count - 1);
+        return;
+    }
+    if (fragment->searching) {
+        if (key == LV_KEY_DOWN) {
+            lv_group_focus_obj(fragment->searchkeys);
+        } else if (key == LV_KEY_DEL || key == LV_KEY_BACKSPACE) {
+            search_type(fragment, NULL);
+        }
+        return;
+    }
+    if (key == LV_KEY_BACKSPACE) {
+        open_search(fragment);
+        return;
+    }
+    if (fragment->groups == NULL) { return; }
     uint16_t index = selected_group_index(fragment);
-    switch (lv_event_get_key(event)) {
+    switch (key) {
         case LV_KEY_UP:
             lv_group_focus_obj(fragment->grouptabs);
             lv_btnmatrix_set_selected_btn(fragment->grouptabs, index);
@@ -702,9 +927,7 @@ static void applist_key_cb(lv_event_t *event) {
             }
             break;
         case LV_KEY_END:
-            if (fragment->groups[index + 1][0] != '\0') {
-                select_group(fragment, index + 1);
-            }
+            select_group(fragment, index + 1);
             break;
         default:
             break;
