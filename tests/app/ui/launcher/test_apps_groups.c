@@ -30,7 +30,6 @@ static void open_apps(void) {
     apps = (apps_fragment_t *) lv_fragment_create(&apps_controller_class, &arg);
     lv_fragment_manager_replace(fragment->child_manager, &apps->base, &fragment->obj);
     lv_group_add_obj(launcher->detail_group, apps->applist);
-    lv_group_add_obj(launcher->detail_group, apps->grouptabs);
     lv_group_add_obj(launcher->detail_group, apps->searchkeys);
     app_input_set_group(&app.ui.input, launcher->detail_group);
     waitFor(50);
@@ -245,6 +244,19 @@ void test_many_tabs_scroll(void) {
     assert_tab_visible(14);
     TEST_ASSERT_EQUAL_INT(end, tabs_scroll());
     screenshot("many_end");
+
+    /* Shoulder buttons with the focus on the tabs */
+    key(SDLK_END);
+    TEST_ASSERT_EQUAL_STRING("Xbox", apps->selected_group);
+    TEST_ASSERT_EQUAL_INT(13, lv_btnmatrix_get_selected_btn(apps->grouptabs));
+    for (int i = 0; i < 9; i++) { key(SDLK_HOME); }
+    TEST_ASSERT_EQUAL_STRING("Game Boy", apps->selected_group);
+    assert_tab_visible(4);
+    for (int i = 0; i < 6; i++) { key(SDLK_HOME); }
+    TEST_ASSERT_NULL(apps->selected_group);
+    for (int i = 0; i < 13; i++) { key(SDLK_END); }
+    TEST_ASSERT_EQUAL_STRING("Xbox", apps->selected_group);
+    TEST_ASSERT_EQUAL_PTR(apps->grouptabs, lv_group_get_focused(launcher->detail_group));
 
     /* From the apps, faster than the animation */
     key(SDLK_DOWN);

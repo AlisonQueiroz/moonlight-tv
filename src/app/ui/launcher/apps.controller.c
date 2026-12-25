@@ -229,6 +229,8 @@ static lv_obj_t *apps_view(lv_fragment_t *self, lv_obj_t *container) {
     lv_obj_set_size(view, LV_PCT(100), LV_PCT(100));
     lv_obj_set_scroll_dir(view, LV_DIR_NONE);
 
+    launcher_fragment_t *parent_controller = (launcher_fragment_t *) lv_fragment_get_parent(&controller->base);
+
     lv_obj_t *applist = controller->applist = lv_gridview_create(view);
     lv_obj_add_flag(applist, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_set_scroll_dir(applist, LV_DIR_VER);
@@ -256,6 +258,8 @@ static lv_obj_t *apps_view(lv_fragment_t *self, lv_obj_t *container) {
     lv_obj_set_scrollbar_mode(tabsbar, LV_SCROLLBAR_MODE_OFF);
 
     lv_obj_t *grouptabs = controller->grouptabs = lv_btnmatrix_create(tabsbar);
+    /* The launcher only does this for children of the view */
+    lv_group_add_obj(parent_controller->detail_group, grouptabs);
     lv_obj_add_flag(grouptabs, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_HIDDEN);
     /* Scrolling is up to scroll_tabs_to(), this would scroll to the ends of the tabs */
     lv_obj_clear_flag(grouptabs, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
@@ -274,7 +278,6 @@ static lv_obj_t *apps_view(lv_fragment_t *self, lv_obj_t *container) {
     create_search_view(controller, view);
 
     lv_obj_t *appload = controller->appload = lv_spinner_create(view, 1000, 60);
-    launcher_fragment_t *parent_controller = (launcher_fragment_t *) lv_fragment_get_parent(&controller->base);
     lv_group_add_obj(parent_controller->detail_group, appload);
     lv_obj_add_flag(appload, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_set_size(appload, lv_dpx(60), lv_dpx(60));
@@ -931,10 +934,21 @@ static void grouptabs_key_cb(lv_event_t *event) {
     apps_fragment_t *fragment = lv_event_get_user_data(event);
     if (fragment->groups == NULL) { return; }
     uint16_t index = lv_btnmatrix_get_selected_btn(fragment->grouptabs);
+    if (index == LV_BTNMATRIX_BTN_NONE) {
+        index = selected_group_index(fragment);
+    }
     switch (lv_event_get_key(event)) {
         case LV_KEY_LEFT:
         case LV_KEY_RIGHT:
             scroll_tabs_to(fragment, index, LV_ANIM_ON);
+            select_group(fragment, index);
+            break;
+        case LV_KEY_HOME:
+        case LV_KEY_END:
+            /* Shoulder buttons, same as in the grid. They only go through the groups. */
+            index = lv_event_get_key(event) == LV_KEY_END ? LV_MIN(index + 1, fragment->group_count - 1) :
+                    LV_MAX(index, 1) - 1;
+            lv_btnmatrix_set_selected_btn(fragment->grouptabs, index);
             select_group(fragment, index);
             break;
         case LV_KEY_ENTER:
