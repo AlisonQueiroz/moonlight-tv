@@ -161,6 +161,19 @@ msgstr ""
 msgid "Quitting game..."
 msgstr ""
 
+#: src/app/ui/launcher/apps.controller.c
+msgid "Quit and start"
+msgstr ""
+
+#: src/app/ui/launcher/apps.controller.c
+#, c-format
+msgid "Already open: %s.\n\nQuit it to start this one? Unsaved progress will be lost."
+msgstr ""
+
+#: src/app/ui/launcher/apps.controller.c
+msgid "another game"
+msgstr ""
+
 #: src/app/ui/launcher/apps.controller.c:657
 msgid "Unable to quit game"
 msgstr ""

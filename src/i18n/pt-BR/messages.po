@@ -158,6 +158,19 @@ msgstr "Pressione \"acordar\" para enviar um pacote Wake-on-LAN para ligar o seu
 msgid "Quitting game..."
 msgstr "Fechando o jogo..."
 
+#: src/app/ui/launcher/apps.controller.c
+msgid "Quit and start"
+msgstr "Fechar e abrir"
+
+#: src/app/ui/launcher/apps.controller.c
+#, c-format
+msgid "Already open: %s.\n\nQuit it to start this one? Unsaved progress will be lost."
+msgstr "Já está aberto: %s.\n\nFechar para abrir este? O que não foi salvo será perdido."
+
+#: src/app/ui/launcher/apps.controller.c
+msgid "another game"
+msgstr "outro jogo"
+
 #: src/app/ui/launcher/apps.controller.c:657
 msgid "Unable to quit game"
 msgstr "Não foi possível fechar o jogo"

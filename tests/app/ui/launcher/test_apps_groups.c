@@ -1,4 +1,6 @@
 #include "e2e_base.h"
+#include "backend/pcmanager/pclist.h"
+#include "backend/pcmanager/priv.h"
 #include "lv_gridview.h"
 #include "ui/launcher/appgroups.h"
 #include "ui/launcher/appsearch.h"
@@ -348,6 +350,93 @@ void test_search(void) {
     TEST_ASSERT_EQUAL_INT(lv_obj_get_height(lv_obj_get_parent(apps->applist)), lv_obj_get_height(apps->applist));
 }
 
+static lv_obj_t *top_dialog(void) {
+    for (int i = (int) lv_obj_get_child_cnt(lv_layer_top()) - 1; i >= 0; i--) {
+        lv_obj_t *backdrop = lv_obj_get_child(lv_layer_top(), i);
+        lv_obj_t *child = lv_obj_get_child(backdrop, 0);
+        if (child != NULL && lv_obj_check_type(child, &lv_msgbox_class)) { return child; }
+    }
+    return NULL;
+}
+
+/** A host where the app with this ID is open */
+static void set_current_app(int id) {
+    static uuidstr_t uuid;
+    uuidstr_fromstr(&uuid, "6d22414b-0000-0000-0000-000000000001");
+    SERVER_DATA *server = serverdata_new();
+    server->uuid = strdup((const char *) &uuid);
+    server->hostname = strdup("Test");
+    server->paired = true;
+    server->serverInfo.address = strdup("127.0.0.1");
+    server->currentGame = id;
+    SERVER_STATE state = {.code = SERVER_STATE_AVAILABLE};
+    pclist_upsert(pcmanager, &uuid, &state, server);
+    apps->uuid = uuid;
+}
+
+/* Starting something else while an app is open asks before quitting it */
+void test_switch_app_asks(void) {
+    open_apps();
+    load(grouped, -1);
+    set_current_app(5);
+    load(grouped, -1);
+    lv_group_focus_obj(apps->applist);
+    lv_gridview_focus(apps->applist, 6);
+    key(SDLK_RETURN);
+    lv_obj_t *dialog = top_dialog();
+    TEST_ASSERT_NOT_NULL(dialog);
+    TEST_ASSERT_EQUAL_STRING("Cuphead", lv_label_get_text(lv_msgbox_get_title(dialog)));
+    TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(lv_msgbox_get_text(dialog)), "Golden Axe"));
+    screenshot("switch");
+
+    /* Back closes it, and nothing happens */
+    key(SDLK_ESCAPE);
+    TEST_ASSERT_NULL(top_dialog());
+    TEST_ASSERT_EQUAL_INT(5, pcmanager_server_current_app(pcmanager, &apps->uuid));
+    TEST_ASSERT_EQUAL_INT(0, apps->launch_after_quit);
+
+    /* Cancel is what's selected first */
+    key(SDLK_RETURN);
+    TEST_ASSERT_NOT_NULL(top_dialog());
+    key(SDLK_RETURN);
+    TEST_ASSERT_NULL(top_dialog());
+    TEST_ASSERT_NULL(apps->quit_progress);
+
+    /* The host can't be reached: there's an error, and the other app isn't started */
+    key(SDLK_RETURN);
+    key(SDLK_RIGHT);
+    key(SDLK_RETURN);
+    for (int i = 0; i < 100 && apps->quit_progress != NULL; i++) { waitFor(100); }
+    TEST_ASSERT_NULL(apps->quit_progress);
+    TEST_ASSERT_EQUAL_INT(0, apps->launch_after_quit);
+    TEST_ASSERT_NOT_NULL(top_dialog());
+    screenshot("switch_failed");
+    key(SDLK_RETURN);
+    TEST_ASSERT_NULL(top_dialog());
+
+    /* The app that's open has its own menu, without this question */
+    lv_gridview_focus(apps->applist, 4);
+    key(SDLK_RETURN);
+    TEST_ASSERT_NOT_NULL(top_dialog());
+    TEST_ASSERT_EQUAL_STRING("Golden Axe", lv_label_get_text(lv_msgbox_get_title(top_dialog())));
+    TEST_ASSERT_NULL(lv_msgbox_get_text(top_dialog()));
+    key(SDLK_ESCAPE);
+    TEST_ASSERT_NULL(top_dialog());
+}
+
+/* Starting a stream cancels loading the list, it must be possible to load it again when coming back */
+void test_load_after_cancel(void) {
+    open_apps();
+    set_current_app(0);
+    for (int i = 0; i < 20; i++) {
+        apploader_load(apps->apploader);
+        TEST_ASSERT_EQUAL_INT(APPLOADER_STATE_LOADING, apploader_state(apps->apploader));
+        apploader_cancel(apps->apploader);
+        for (int j = 0; j < 50 && apploader_state(apps->apploader) == APPLOADER_STATE_LOADING; j++) { waitFor(20); }
+        TEST_ASSERT_NOT_EQUAL_INT(APPLOADER_STATE_LOADING, apploader_state(apps->apploader));
+    }
+}
+
 void initSettings(app_settings_t *settings) {
     settings->fullscreen = false;
     settings->window_state = (window_state_t) {.w = 1280, .h = 720};
@@ -364,5 +453,7 @@ int main() {
     RUN_TEST(test_many_tabs_scroll);
     RUN_TEST(test_search_matches);
     RUN_TEST(test_search);
+    RUN_TEST(test_switch_app_asks);
+    RUN_TEST(test_load_after_cancel);
     return UNITY_END();
 }

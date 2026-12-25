@@ -59,6 +59,12 @@ static void item_longpress_cb(lv_event_t *event);
 
 static void launcher_launch_game(apps_fragment_t *controller, const apploader_item_t *app);
 
+static void launcher_launch_or_switch(apps_fragment_t *controller, const apploader_item_t *app);
+
+static void switch_dialog_open(apps_fragment_t *controller, const apploader_item_t *app, int current_app);
+
+static void switch_dialog_cb(lv_event_t *event);
+
 static void launcher_toggle_fav(apps_fragment_t *controller, const apploader_item_t *app);
 
 static void launcher_toggle_hidden(apps_fragment_t *controller, const apploader_item_t *app);
@@ -674,7 +680,7 @@ static void appload_loaded(apploader_list_t *apps, void *userdata) {
             }
         }
         if (app != NULL) {
-            launcher_launch_game(fragment, app);
+            launcher_launch_or_switch(fragment, app);
         }
     }
 }
@@ -1047,16 +1053,13 @@ static void item_click_cb(lv_event_t *event) {
         return;
     }
     appitem_viewholder_t *holder = (appitem_viewholder_t *) lv_obj_get_user_data(target);
-    int current_app = pcmanager_server_current_app(pcmanager, &controller->uuid);
-    if (current_app != 0) {
-        if (holder->app_id == current_app) {
-            open_context_menu(controller, holder);
-        }
+    if (holder->app_id == pcmanager_server_current_app(pcmanager, &controller->uuid)) {
+        open_context_menu(controller, holder);
         return;
     }
     const apploader_item_t *item = apploader_list_item_by_id(controller->apploader_apps, holder->app_id);
     assert(item != NULL);
-    launcher_launch_game(holder->controller, item);
+    launcher_launch_or_switch(controller, item);
 }
 
 static void item_longpress_cb(lv_event_t *event) {
@@ -1083,6 +1086,40 @@ static void launcher_launch_game(apps_fragment_t *controller, const apploader_it
     lv_fragment_manager_push(ui->fm, fragment, container);
 }
 
+/** The host only runs one app at a time, so ask before quitting the one that's still open */
+static void launcher_launch_or_switch(apps_fragment_t *controller, const apploader_item_t *app) {
+    int current_app = pcmanager_server_current_app(pcmanager, &controller->uuid);
+    if (current_app != 0 && current_app != app->base.id) {
+        switch_dialog_open(controller, app, current_app);
+        return;
+    }
+    launcher_launch_game(controller, app);
+}
+
+static void switch_dialog_open(apps_fragment_t *controller, const apploader_item_t *app, int current_app) {
+    static const char *btn_texts[] = {translatable("Cancel"), translatable("Quit and start"), ""};
+    const apploader_item_t *current = apploader_list_item_by_id(controller->apploader_apps, current_app);
+    lv_obj_t *dialog = lv_msgbox_create_i18n(NULL, app_display_name(app->base.name), "placeholder", btn_texts, false);
+    lv_label_set_text_fmt(lv_msgbox_get_text(dialog), locstr("Already open: %s.\n\n"
+                                                             "Quit it to start this one? Unsaved progress will be lost."),
+                          current != NULL ? app_display_name(current->base.name) : locstr("another game"));
+    /* The app list may be reloaded while the dialog is open, so remember the ID only */
+    lv_obj_set_user_data(dialog, (void *) (intptr_t) app->base.id);
+    lv_obj_add_event_cb(dialog, switch_dialog_cb, LV_EVENT_VALUE_CHANGED, controller);
+    lv_obj_set_width(lv_msgbox_get_btns(dialog), LV_PCT(100));
+    lv_obj_center(dialog);
+}
+
+static void switch_dialog_cb(lv_event_t *event) {
+    apps_fragment_t *controller = lv_event_get_user_data(event);
+    lv_obj_t *dialog = lv_event_get_current_target(event);
+    if (lv_msgbox_get_active_btn(dialog) == 1 && controller == current_instance) {
+        controller->launch_after_quit = (int) (intptr_t) lv_obj_get_user_data(dialog);
+        launcher_quit_game(controller);
+    }
+    lv_msgbox_close_async(dialog);
+}
+
 static void launcher_toggle_fav(apps_fragment_t *controller, const apploader_item_t *app) {
     pcmanager_favorite_app(pcmanager, &controller->uuid, app->base.id, !app->fav);
     apploader_load(controller->apploader);
@@ -1096,7 +1133,10 @@ static void launcher_toggle_hidden(apps_fragment_t *controller, const apploader_
 
 static void launcher_quit_game(apps_fragment_t *controller) {
     controller->quit_progress = progress_dialog_create(locstr("Quitting game..."));
-    pcmanager_quitapp(pcmanager, &controller->uuid, quitgame_cb, NULL);
+    if (!pcmanager_quitapp(pcmanager, &controller->uuid, quitgame_cb, NULL)) {
+        /* Something else quit it already */
+        quitgame_cb(GS_OK, NULL, &controller->uuid, NULL);
+    }
 }
 
 static int adapter_item_count(lv_obj_t *grid, void *data) {
@@ -1155,7 +1195,14 @@ static void quitgame_cb(int result, const char *error, const uuidstr_t *uuid, vo
         controller->quit_progress = NULL;
     }
     lv_gridview_rebind(controller->applist);
+    int launch_app = controller->launch_after_quit;
+    controller->launch_after_quit = 0;
     if (result == GS_OK) {
+        const apploader_item_t *app = launch_app != 0 ?
+                                      apploader_list_item_by_id(controller->apploader_apps, launch_app) : NULL;
+        if (app != NULL) {
+            launcher_launch_game(controller, app);
+        }
         return;
     }
     static const char *btn_texts[] = {translatable("OK"), ""};

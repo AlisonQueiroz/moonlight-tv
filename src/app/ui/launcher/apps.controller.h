@@ -51,6 +51,8 @@ typedef struct {
     lv_obj_t *actions;
 
     lv_obj_t *quit_progress;
+    /* App to start once the one that's open quits, 0 if none */
+    int launch_after_quit;
 
     appitem_styles_t appitem_style;
     int col_count;
