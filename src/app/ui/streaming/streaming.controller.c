@@ -213,6 +213,8 @@ static bool on_event(lv_fragment_t *self, int code, void *userdata) {
             return true;
         }
         case USER_QUIT_COMBO_HELD: {
+            /* Otherwise it stays open over the launcher */
+            app_stop_text_input(&controller->global->ui.input);
             session_quit_combo_held(controller->global->session);
             return true;
         }
