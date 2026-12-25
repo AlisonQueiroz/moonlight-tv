@@ -7,6 +7,7 @@
 #include <SDL.h>
 
 #include "util/bus.h"
+#include "util/i18n.h"
 #include "util/user_event.h"
 
 #include "text_keys.h"
@@ -451,6 +452,24 @@ void stream_input_handle_key(stream_input_t *input, const SDL_KeyboardEvent *eve
     }
 }
 
+static void send_key_stroke(const text_key_stroke_t *stroke) {
+    char modifiers = stroke->shift ? MODIFIER_SHIFT : 0;
+    if (stroke->shift) {
+        LiSendKeyboardEvent((short) (0x8000 | VK_LSHIFT), KEY_ACTION_DOWN, modifiers);
+    }
+    if (stroke->altgr) {
+        LiSendKeyboardEvent((short) (0x8000 | VK_RMENU), KEY_ACTION_DOWN, modifiers);
+    }
+    LiSendKeyboardEvent((short) (0x8000 | stroke->key), KEY_ACTION_DOWN, modifiers);
+    LiSendKeyboardEvent((short) (0x8000 | stroke->key), KEY_ACTION_UP, modifiers);
+    if (stroke->altgr) {
+        LiSendKeyboardEvent((short) (0x8000 | VK_RMENU), KEY_ACTION_UP, modifiers);
+    }
+    if (stroke->shift) {
+        LiSendKeyboardEvent((short) (0x8000 | VK_LSHIFT), KEY_ACTION_UP, 0);
+    }
+}
+
 void stream_input_handle_text(stream_input_t *input, const SDL_TextInputEvent *event) {
     if (keydown_count) {
         commons_log_verbose("Input", "Ignoring duplicated text input %s. Pressed keys: %d", event->text, keydown_count);
@@ -463,26 +482,17 @@ void stream_input_handle_text(stream_input_t *input, const SDL_TextInputEvent *e
     if (input->view_only) {
         return;
     }
-    for (const char *c = event->text; *c != '\0';) {
-        short key;
-        bool shift;
-        if (text_key_from_char(*c, &key, &shift)) {
-            char modifiers = shift ? MODIFIER_SHIFT : 0;
-            if (shift) {
-                LiSendKeyboardEvent((short) (0x8000 | VK_LSHIFT), KEY_ACTION_DOWN, modifiers);
-            }
-            LiSendKeyboardEvent((short) (0x8000 | key), KEY_ACTION_DOWN, modifiers);
-            LiSendKeyboardEvent((short) (0x8000 | key), KEY_ACTION_UP, modifiers);
-            if (shift) {
-                LiSendKeyboardEvent((short) (0x8000 | VK_LSHIFT), KEY_ACTION_UP, 0);
-            }
-            c++;
-            continue;
+    /* The layout of the host is unknown, but it's likely to match the language */
+    bool br_layout = SDL_strncasecmp(i18n_locale(), "pt-BR", 5) == 0;
+    size_t size;
+    for (const char *c = event->text; *c != '\0'; c += size) {
+        text_key_stroke_t strokes[TEXT_KEY_STROKES_MAX];
+        int count = text_key_strokes(c, br_layout, strokes, &size);
+        for (int i = 0; i < count; i++) {
+            send_key_stroke(&strokes[i]);
         }
-        /* A whole UTF-8 character */
-        size_t size = 1;
-        while ((c[size] & 0xC0) == 0x80) { size++; }
-        LiSendUtf8TextEvent(c, size);
-        c += size;
+        if (count == 0) {
+            LiSendUtf8TextEvent(c, size);
+        }
     }
 }
