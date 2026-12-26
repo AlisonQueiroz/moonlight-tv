@@ -297,6 +297,11 @@ void app_request_exit() {
     global->running = false;
 }
 
+void app_request_restart() {
+    global->restart = true;
+    app_request_exit();
+}
+
 bool app_is_running() {
     return global->running;
 }

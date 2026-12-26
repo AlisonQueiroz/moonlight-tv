@@ -35,6 +35,8 @@ typedef int (app_settings_loader)(app_settings_t *settings);
 
 typedef struct app_t {
     bool running, focused;
+    /** Start again once everything is closed, see app_request_restart */
+    bool restart;
     SDL_threadID main_thread_id;
     os_info_t os_info;
     app_settings_t settings;
@@ -66,6 +68,12 @@ void app_run_loop(app_t *app);
 void app_process_events(app_t *app);
 
 void app_request_exit();
+
+/**
+ * Close the app and start it again. The decoder can only be selected before SDL video is initialized, so changing it
+ * takes a new process. Same as app_request_exit where that is not possible (Windows).
+ */
+void app_request_restart();
 
 bool app_is_running();
 

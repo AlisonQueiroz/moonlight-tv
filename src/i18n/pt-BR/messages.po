@@ -547,6 +547,10 @@ msgstr "Sobre"
 msgid "Later"
 msgstr "Depois"
 
+#: src/app/ui/settings/settings.controller.c
+msgid "Restart"
+msgstr "Reiniciar"
+
 #: src/app/ui/settings/settings.controller.c:425
 msgid "Some settings require a restart to take effect."
 msgstr "Algumas configurações requerem uma reinicialização para ter efeito."

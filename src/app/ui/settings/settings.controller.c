@@ -421,7 +421,7 @@ static void on_dropdown_clicked(lv_event_t *event) {
 static void settings_close(lv_event_t *e) {
     settings_controller_t *fragment = lv_event_get_user_data(e);
     if (fragment->needs_restart) {
-        static const char *btn_txts[] = {translatable("Later"), translatable("Quit"), ""};
+        static const char *btn_txts[] = {translatable("Later"), translatable("Restart"), ""};
         lv_obj_t *msgbox = lv_msgbox_create_i18n(NULL, NULL, locstr("Some settings require a restart to take effect."),
                                                  btn_txts, false);
         lv_obj_center(msgbox);
@@ -436,7 +436,7 @@ static void restart_confirm_cb(lv_event_t *e) {
     lv_obj_t *msgbox = lv_event_get_current_target(e);
     uint16_t selected = lv_msgbox_get_active_btn(msgbox);
     if (selected == 1) {
-        app_request_exit();
+        app_request_restart();
     } else {
         lv_msgbox_close_async(msgbox);
         lv_fragment_del((lv_fragment_t *) fragment);
