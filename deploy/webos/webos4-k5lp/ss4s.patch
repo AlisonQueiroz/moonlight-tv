@@ -34,7 +34,7 @@ index 25b6339..1a9af0a 100644
  }
  
 diff --git a/modules/webos/smp/src/smp_player.c b/modules/webos/smp/src/smp_player.c
-index 72f7198..d8ddb2c 100644
+index 72f7198..8235cae 100644
 --- a/modules/webos/smp/src/smp_player.c
 +++ b/modules/webos/smp/src/smp_player.c
 @@ -6,6 +6,7 @@
@@ -63,15 +63,63 @@ index 72f7198..d8ddb2c 100644
  static SS4S_PlayerContext *CreatePlayer(SS4S_Player *player) {
      const char *appId = getenv("APPID");
      if (appId == NULL) {
-@@ -58,6 +70,7 @@ static void DestroyPlayer(SS4S_PlayerContext *context) {
+@@ -58,6 +70,8 @@ static void DestroyPlayer(SS4S_PlayerContext *context) {
          StarfishMediaAPIs_destroy(context->api);
      }
      StarfishResourceDestroy(context->res);
 +    free(context->feedBuffer);
++    free(context->videoInfoSent);
      free(context->appId);
      pthread_mutex_unlock(&context->lock);
      pthread_mutex_destroy(&context->lock);
-@@ -73,6 +86,10 @@ bool StarfishPlayerLoadInner(SS4S_PlayerContext *ctx) {
+@@ -68,11 +82,57 @@ static void SetWaitAudioVideoReady(SS4S_PlayerContext *context, bool wait) {
+     context->waitAudioVideoReady = wait;
+ }
+ 
++/*
++ * The TV reports the video info again each time its measured frame rate moves a little (119.98, 119.99...), about 5 times
++ * a second. Passing every one on makes the TV write a setting to its database each time, while frames wait for the lock.
++ * Only pass on real changes.
++ */
++/* VIDEOINFO-BEGIN */
++static void VideoInfoForget(SS4S_PlayerContext *ctx) {
++    free(ctx->videoInfoSent);
++    ctx->videoInfoSent = NULL;
++}
++
++static bool VideoInfoChanged(SS4S_PlayerContext *ctx, const char *info) {
++    if (info == NULL) {
++        return false;
++    }
++    char *rest = strdup(info);
++    if (rest == NULL) {
++        return true;
++    }
++    double rate = 0;
++    char *key = strstr(rest, "\"frameRate\"");
++    char *value = key != NULL ? strchr(key, ':') : NULL;
++    if (value != NULL) {
++        char *end = value + 1;
++        rate = strtod(value + 1, &end);
++        memmove(value + 1, end, strlen(end) + 1);
++    }
++    double diff = rate - ctx->videoInfoRate;
++    bool changed = ctx->videoInfoSent == NULL || strcmp(ctx->videoInfoSent, rest) != 0 ||
++                   diff > ctx->videoInfoRate * 0.05 || -diff > ctx->videoInfoRate * 0.05;
++    if (!changed) {
++        free(rest);
++        return false;
++    }
++    free(ctx->videoInfoSent);
++    ctx->videoInfoSent = rest;
++    ctx->videoInfoRate = rate;
++    return true;
++}
++/* VIDEOINFO-END */
++
+ bool StarfishPlayerLoadInner(SS4S_PlayerContext *ctx) {
++    VideoInfoForget(ctx);
+     if (ctx->state != SMP_STATE_UNLOADED) {
          StarfishLibContext->Log(SS4S_LogLevelError, "SMP", "Media already loaded");
          return false;
      }
@@ -82,7 +130,7 @@ index 72f7198..d8ddb2c 100644
      bool result = false;
      StarfishMediaAPIs_notifyForeground(ctx->api);
      StarfishResourceSetMediaId(ctx->res, StarfishMediaAPIs_getMediaID(ctx->api));
-@@ -121,10 +138,19 @@ FeedResult StarfishPlayerFeed(SS4S_PlayerContext *ctx, const unsigned char *data
+@@ -121,10 +181,19 @@ FeedResult StarfishPlayerFeed(SS4S_PlayerContext *ctx, const unsigned char *data
          StarfishPlayerUnlock(ctx);
          return SMP_FEED_NOT_READY;
      }
@@ -102,7 +150,7 @@ index 72f7198..d8ddb2c 100644
      StarfishMediaAPIs_feed(ctx->api, payload, result, 256);
      if (strstr(result, "Ok") == NULL) {
          StarfishPlayerUnlock(ctx);
-@@ -141,6 +167,77 @@ FeedResult StarfishPlayerFeed(SS4S_PlayerContext *ctx, const unsigned char *data
+@@ -141,6 +210,77 @@ FeedResult StarfishPlayerFeed(SS4S_PlayerContext *ctx, const unsigned char *data
      return SMP_FEED_OK;
  }
  
@@ -180,7 +228,7 @@ index 72f7198..d8ddb2c 100644
  uint64_t StarfishPlayerGetTime() {
      struct timespec now;
      clock_gettime(CLOCK_MONOTONIC, &now);
-@@ -163,7 +260,7 @@ static void LoadCallback(int type, int64_t numValue, const char *strValue, void
+@@ -163,7 +303,7 @@ static void LoadCallback(int type, int64_t numValue, const char *strValue, void
              StarfishPlayerLock(ctx);
              if (ctx->state == SMP_STATE_PLAYING && SS4S_LibraryVideoStatsEnabled(StarfishLibContext, ctx->player)) {
                  uint64_t ptsNow = StarfishPlayerGetTime() - ctx->openTime;
@@ -189,11 +237,32 @@ index 72f7198..d8ddb2c 100644
              }
              StarfishPlayerUnlock(ctx);
              break;
+@@ -242,10 +382,19 @@ static void LoadCallback(int type, int64_t numValue, const char *strValue, void
+             break;
+         }
+         case STARFISH_EVENT_STR_STATE_UPDATE_PLAYING:
++            /* Send the next one again, in case the TV was not ready for the first */
++            /* No lock here: this may come from inside StarfishMediaAPIs_play, called with the lock held */
++            ctx->videoInfoResend = true;
+             break;
+         case STARFISH_EVENT_STR_VIDEO_INFO: {
+             StarfishPlayerLock(ctx);
+-            StarfishResourceSetMediaVideoData(ctx->res, strValue, ctx->hdr);
++            if (ctx->videoInfoResend) {
++                ctx->videoInfoResend = false;
++                VideoInfoForget(ctx);
++            }
++            if (VideoInfoChanged(ctx, strValue) && !StarfishResourceSetMediaVideoData(ctx->res, strValue, ctx->hdr)) {
++                VideoInfoForget(ctx);
++            }
+             StarfishPlayerUnlock(ctx);
+             break;
+         }
 diff --git a/modules/webos/smp/src/smp_player.h b/modules/webos/smp/src/smp_player.h
-index a075452..a5e2bba 100644
+index a075452..446eb17 100644
 --- a/modules/webos/smp/src/smp_player.h
 +++ b/modules/webos/smp/src/smp_player.h
-@@ -33,6 +33,17 @@ struct SS4S_PlayerContext {
+@@ -33,6 +33,22 @@ struct SS4S_PlayerContext {
  
      bool waitAudioVideoReady;
  
@@ -207,6 +276,11 @@ index a075452..a5e2bba 100644
 +    uint64_t lastPts;
 +    int64_t ptsAhead, ptsLateMin, ptsLateMax;
 +    int ptsFrames;
++
++    /* Last video info given to the TV, without its frame rate. See VideoInfoChanged. */
++    char *videoInfoSent;
++    double videoInfoRate;
++    volatile bool videoInfoResend;
 +
      struct StarfishMediaAPIs_C *api;
      struct StarfishResource *res;
