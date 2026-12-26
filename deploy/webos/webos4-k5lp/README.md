@@ -4,8 +4,8 @@ Tested on a single TV (LG 75UM7570PSB, webOS 4.10). Nothing here is active on ot
 
 | Piece | What it does |
 |---|---|
-| `ss4s.patch` | Changes to `third_party/ss4s`. NDL: offers up to 2560x1440 and 150 Mbps when the helper library is present. SMP: adds an end-of-sequence NAL after each HEVC frame, so the decoder starts at once (about 18 ms less) |
-| `libsslocks/` | Helper library loaded with the app. It fixes OpenSSL locking and an NDL deadlock on disconnect, adds the H.264 end-of-sequence NAL, sets the decoder up for H.264 above 1080p, and can report frame timing to the PC |
+| `ss4s.patch` | Changes to `third_party/ss4s`. NDL: offers up to 2560x1440 and 150 Mbps when the helper library is present. SMP: adds an end-of-sequence NAL after each HEVC frame, so the decoder starts at once (about 18 ms less), and reports each frame to the helper library. SMP also spaces the video timestamps evenly: with arrival times the TV sometimes chose a 59.94 Hz panel rate, and the delay swept a whole frame every 16 s |
+| `libsslocks/` | Helper library loaded with the app. It fixes OpenSSL locking and an NDL deadlock on disconnect, adds the H.264 end-of-sequence NAL, sets the decoder up for H.264 above 1080p, measures when each picture reaches the screen (for "Total latency (est.)" in the statistics), and can report frame timing to the PC |
 
 ## Build
 
@@ -18,7 +18,11 @@ deploy/webos/webos4-k5lp/build.sh out/                                    # make
 
 ## Off switches
 
-Create the file in the app's `cache` folder: `eos.off` (H.264 marker) or `smp-eos.off` (HEVC marker) for the next stream, `ndl-hires.off` (above 1080p) after restarting the app. Frame timing is only sent if `cache/phase.host` holds the PC's address.
+Create the file in the app's `cache` folder: `eos.off` (H.264 marker), `smp-eos.off` (HEVC marker) or `smp-pts.off` (even timestamps) for the next stream, `ndl-hires.off` (above 1080p) after restarting the app. Frame timing is only sent if `cache/phase.host` holds the PC's address.
+
+## Latency without the overlay
+
+`touch /tmp/moonlight-stats.on` on the TV: while streaming, a line per second goes to `/tmp/moonlight-stats.log`, also with the overlay hidden. Delete the file to stop. Having the overlay open made no measurable difference to the latency.
 
 ## Warning
 

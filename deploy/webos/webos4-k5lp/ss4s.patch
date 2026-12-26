@@ -34,7 +34,7 @@ index 25b6339..1a9af0a 100644
  }
  
 diff --git a/modules/webos/smp/src/smp_player.c b/modules/webos/smp/src/smp_player.c
-index 72f7198..df64514 100644
+index 72f7198..d8ddb2c 100644
 --- a/modules/webos/smp/src/smp_player.c
 +++ b/modules/webos/smp/src/smp_player.c
 @@ -6,6 +6,7 @@
@@ -45,18 +45,25 @@ index 72f7198..df64514 100644
  
  static void LoadCallback(int type, int64_t numValue, const char *strValue, void *data);
  
-@@ -20,6 +21,10 @@ static jvalue_ref AudioCreateAacInfo(const SS4S_AudioInfo *audioInfo);
+@@ -20,6 +21,17 @@ static jvalue_ref AudioCreateAacInfo(const SS4S_AudioInfo *audioInfo);
  
  static jvalue_ref AudioCreateAc3PlusInfo(const SS4S_AudioInfo *audioInfo);
  
++/* Optional helper library: measures how long each picture takes to reach the screen. NULL without it. */
++extern void ss4s_video_fed(unsigned long long ptsNs, int width, int height) __attribute__((weak));
++
 +static bool ShouldAppendEos(const SS4S_PlayerContext *ctx);
 +
 +static const unsigned char *AppendEndOfSequence(SS4S_PlayerContext *ctx, const unsigned char *data, size_t *size);
 +
++static bool FeatureEnabled(const SS4S_PlayerContext *ctx, const char *offSwitch);
++
++static uint64_t VideoPts(SS4S_PlayerContext *ctx, uint64_t now);
++
  static SS4S_PlayerContext *CreatePlayer(SS4S_Player *player) {
      const char *appId = getenv("APPID");
      if (appId == NULL) {
-@@ -58,6 +63,7 @@ static void DestroyPlayer(SS4S_PlayerContext *context) {
+@@ -58,6 +70,7 @@ static void DestroyPlayer(SS4S_PlayerContext *context) {
          StarfishMediaAPIs_destroy(context->api);
      }
      StarfishResourceDestroy(context->res);
@@ -64,15 +71,18 @@ index 72f7198..df64514 100644
      free(context->appId);
      pthread_mutex_unlock(&context->lock);
      pthread_mutex_destroy(&context->lock);
-@@ -73,6 +79,7 @@ bool StarfishPlayerLoadInner(SS4S_PlayerContext *ctx) {
+@@ -73,6 +86,10 @@ bool StarfishPlayerLoadInner(SS4S_PlayerContext *ctx) {
          StarfishLibContext->Log(SS4S_LogLevelError, "SMP", "Media already loaded");
          return false;
      }
 +    ctx->appendEos = ShouldAppendEos(ctx);
++    ctx->smoothPts = FeatureEnabled(ctx, "smp-pts.off");
++    ctx->lastPts = 0;
++    ctx->ptsAhead = 0;
      bool result = false;
      StarfishMediaAPIs_notifyForeground(ctx->api);
      StarfishResourceSetMediaId(ctx->res, StarfishMediaAPIs_getMediaID(ctx->api));
-@@ -121,6 +128,9 @@ FeedResult StarfishPlayerFeed(SS4S_PlayerContext *ctx, const unsigned char *data
+@@ -121,10 +138,19 @@ FeedResult StarfishPlayerFeed(SS4S_PlayerContext *ctx, const unsigned char *data
          StarfishPlayerUnlock(ctx);
          return SMP_FEED_NOT_READY;
      }
@@ -81,8 +91,18 @@ index 72f7198..df64514 100644
 +    }
      char payload[256], result[256];
      uint64_t diff = StarfishPlayerGetTime() - ctx->openTime;
++    if (esData == 1 && ctx->smoothPts) {
++        diff = VideoPts(ctx, diff);
++    }
      snprintf(payload, sizeof(payload), "{\"bufferAddr\":\"%p\",\"bufferSize\":%u,\"pts\":%llu,\"esData\":%d}",
-@@ -141,6 +151,39 @@ FeedResult StarfishPlayerFeed(SS4S_PlayerContext *ctx, const unsigned char *data
+              data, size, diff, esData);
++    if (esData == 1 && ss4s_video_fed != NULL) {
++        ss4s_video_fed(diff, ctx->videoInfo.width, ctx->videoInfo.height);
++    }
+     StarfishMediaAPIs_feed(ctx->api, payload, result, 256);
+     if (strstr(result, "Ok") == NULL) {
+         StarfishPlayerUnlock(ctx);
+@@ -141,6 +167,77 @@ FeedResult StarfishPlayerFeed(SS4S_PlayerContext *ctx, const unsigned char *data
      return SMP_FEED_OK;
  }
  
@@ -93,12 +113,50 @@ index 72f7198..df64514 100644
 + * Creating cache/smp-eos.off in the app folder turns this off for the next stream.
 + */
 +static bool ShouldAppendEos(const SS4S_PlayerContext *ctx) {
++    return ctx->hasVideo && ctx->videoInfo.codec == SS4S_VIDEO_H265 && FeatureEnabled(ctx, "smp-eos.off");
++}
++
++static bool FeatureEnabled(const SS4S_PlayerContext *ctx, const char *offSwitch) {
 +    char path[256];
-+    if (!ctx->hasVideo || ctx->videoInfo.codec != SS4S_VIDEO_H265) {
-+        return false;
-+    }
-+    snprintf(path, sizeof(path), "/media/developer/apps/usr/palm/applications/%s/cache/smp-eos.off", ctx->appId);
++    snprintf(path, sizeof(path), "/media/developer/apps/usr/palm/applications/%s/cache/%s", ctx->appId, offSwitch);
 +    return access(path, F_OK) != 0;
++}
++
++/*
++ * The TV picks its panel rate from the timestamps of the first frames. With the arrival time as timestamp, network jitter
++ * made it choose 59.94 Hz instead of 60 in about one of four streams (kernel log: SrcIVFreq=599), and the delay then swept
++ * a whole frame every 16 s. So the timestamps are spaced by exactly one frame, and follow the arrival time slowly.
++ * Creating cache/smp-pts.off in the app folder turns this off for the next stream.
++ */
++static uint64_t VideoPts(SS4S_PlayerContext *ctx, uint64_t now) {
++    int64_t num = ctx->videoInfo.frameRateNumerator, den = ctx->videoInfo.frameRateDenominator;
++    int64_t frame = num > 0 && den > 0 ? 1000000000LL * den / num : 1000000000LL / 60;
++    int64_t late = (int64_t) (now - ctx->lastPts) - frame;
++    if (ctx->lastPts == 0 || late > 30 * frame) {
++        ctx->lastPts = now;
++        ctx->ptsAhead = 0;
++        ctx->ptsFrames = 0;
++        return now;
++    }
++    /* Frames that never arrived leave every following one late; a burst after a stall does not. */
++    if (ctx->ptsFrames == 0 || late < ctx->ptsLateMin) {
++        ctx->ptsLateMin = late;
++    }
++    if (ctx->ptsFrames == 0 || late > ctx->ptsLateMax) {
++        ctx->ptsLateMax = late;
++    }
++    bool look = ++ctx->ptsFrames >= 8 || late > 3 * frame;
++    int64_t missing = late > 3 * frame ? late : look ? ctx->ptsLateMin : 0;
++    bool ahead = late < -4 * frame || (look && ctx->ptsLateMax < -frame * 6 / 10);
++    if (look) {
++        ctx->ptsFrames = 0;
++    }
++    int64_t skip = missing > frame * 6 / 10 ? (missing + frame / 2) / frame * frame : 0;
++    int64_t follow = late / 512;
++    follow = follow > 5000 ? 5000 : follow < -5000 ? -5000 : follow;
++    ctx->lastPts += ahead ? frame / 2 : frame + skip + follow;   /* never goes back */
++    ctx->ptsAhead = (int64_t) (ctx->lastPts - now);
++    return ctx->lastPts;
 +}
 +
 +static const unsigned char *AppendEndOfSequence(SS4S_PlayerContext *ctx, const unsigned char *data, size_t *size) {
@@ -122,11 +180,20 @@ index 72f7198..df64514 100644
  uint64_t StarfishPlayerGetTime() {
      struct timespec now;
      clock_gettime(CLOCK_MONOTONIC, &now);
+@@ -163,7 +260,7 @@ static void LoadCallback(int type, int64_t numValue, const char *strValue, void
+             StarfishPlayerLock(ctx);
+             if (ctx->state == SMP_STATE_PLAYING && SS4S_LibraryVideoStatsEnabled(StarfishLibContext, ctx->player)) {
+                 uint64_t ptsNow = StarfishPlayerGetTime() - ctx->openTime;
+-                StarfishLibContext->VideoStats.ReportFrame(ctx->player, (ptsNow - numValue) / 1000);
++                StarfishLibContext->VideoStats.ReportFrame(ctx->player, (ptsNow + ctx->ptsAhead - numValue) / 1000);
+             }
+             StarfishPlayerUnlock(ctx);
+             break;
 diff --git a/modules/webos/smp/src/smp_player.h b/modules/webos/smp/src/smp_player.h
-index a075452..f31262a 100644
+index a075452..a5e2bba 100644
 --- a/modules/webos/smp/src/smp_player.h
 +++ b/modules/webos/smp/src/smp_player.h
-@@ -33,6 +33,11 @@ struct SS4S_PlayerContext {
+@@ -33,6 +33,17 @@ struct SS4S_PlayerContext {
  
      bool waitAudioVideoReady;
  
@@ -134,6 +201,12 @@ index a075452..f31262a 100644
 +    bool appendEos;
 +    unsigned char *feedBuffer;
 +    size_t feedBufferSize;
++
++    /* Evenly spaced video timestamps. See VideoPts. */
++    bool smoothPts;
++    uint64_t lastPts;
++    int64_t ptsAhead, ptsLateMin, ptsLateMax;
++    int ptsFrames;
 +
      struct StarfishMediaAPIs_C *api;
      struct StarfishResource *res;

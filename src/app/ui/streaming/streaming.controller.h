@@ -28,6 +28,7 @@ typedef struct {
         lv_obj_t *drop_rate;
         lv_obj_t *host_latency;
         lv_obj_t *vdec_latency;
+        lv_obj_t *total_latency;
     } stats_items;
     lv_obj_t *stats_pin;
     lv_obj_t *notice, *notice_label;

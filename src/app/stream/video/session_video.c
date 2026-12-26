@@ -17,6 +17,16 @@
 #include <SDL.h>
 #include <assert.h>
 
+#if TARGET_WEBOS
+#include <dlfcn.h>
+#include <time.h>
+#include <unistd.h>
+
+// With this file present, a line of statistics is appended every second, also while the overlay is hidden
+#define STATS_LOG_SWITCH "/tmp/moonlight-stats.on"
+#define STATS_LOG_FILE "/tmp/moonlight-stats.log"
+#endif
+
 // Starting capacity for the decode-unit reassembly buffer. Grows on
 // demand to accommodate larger frames (e.g. 4K IDR frames at high
 // bitrate routinely exceed 2 MB), capped to keep a malformed stream
@@ -36,6 +46,8 @@ static int lastFrameNumber;
 // P-frame against a discontinuity.
 static bool need_idr_on_resume = false;
 static struct VIDEO_STATS vdec_temp_stats;
+// Carried over windows that only had repeated frames
+static float vdec_host_latency = 0;
 static int vdec_stream_format = 0;
 static VIDEO_INFO vdec_stream_info;
 // Shared with the UI thread, which switches stats on and off and compares epochs
@@ -78,6 +90,17 @@ static void stream_info_parse_size(PDECODE_UNIT decodeUnit, struct VIDEO_INFO *i
 
 static void vdec_buffer_free();
 
+/**
+ * Average time from feeding a frame until its picture is on screen, since the previous call. Only known when the
+ * optional helper library (deploy/webos/webos4-k5lp) is loaded.
+ * @return microseconds, or -1 if not known
+ */
+static int vdec_screen_latency_us();
+
+#if TARGET_WEBOS
+static void vdec_stats_log(const struct VIDEO_STATS *stats, const struct VIDEO_INFO *info, bool shown);
+#endif
+
 DECODER_RENDERER_CALLBACKS ss4s_dec_callbacks = {
         .setup = vdec_delegate_setup,
         .cleanup = vdec_delegate_cleanup,
@@ -117,6 +140,7 @@ int vdec_delegate_setup(int videoFormat, int width, int height, int redrawRate, 
     vdec_stream_info.format = video_format_name(videoFormat);
     lastFrameNumber = 0;
     need_idr_on_resume = false;
+    vdec_host_latency = 0;
     SS4S_VideoInfo info = {
             .width = width,
             .height = height,
@@ -233,6 +257,9 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
     vdec_temp_stats.totalFrames++;
 
     vdec_temp_stats.totalCaptureLatency += decodeUnit->frameHostProcessingLatency;
+    if (decodeUnit->frameHostProcessingLatency > 0) {
+        vdec_temp_stats.captureLatencyFrames++;
+    }
     vdec_temp_stats.totalReassemblyTimeUs += (uint32_t) (decodeUnit->enqueueTimeUs - decodeUnit->receiveTimeUs);
     vdec_stream_info.has_host_latency |= decodeUnit->frameHostProcessingLatency > 0;
     size_t length = 0;
@@ -244,6 +271,7 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
     if (decodeUnit->frameType == FRAME_TYPE_IDR) {
         flags |= SS4S_VIDEO_FEED_DATA_KEYFRAME;
     }
+    uint32_t queueTimeUs = (uint32_t) (LiGetMicroseconds() - decodeUnit->enqueueTimeUs);
     SS4S_VideoFeedResult result = SS4S_PlayerVideoFeed(player, buffer, length, flags);
     if (result == SS4S_VIDEO_FEED_OK) {
         if (vdec_stream_info.width == 0 || vdec_stream_info.height == 0) {
@@ -253,6 +281,7 @@ int vdec_delegate_submit(PDECODE_UNIT decodeUnit) {
         // neither that fact nor a supported way to age enqueueTimeUs, so re-check this subtraction
         // whenever moonlight-common-c is bumped: a different clock underflows it silently.
         vdec_temp_stats.totalSubmitTimeUs += (uint32_t) (LiGetMicroseconds() - decodeUnit->enqueueTimeUs);
+        vdec_temp_stats.totalQueueTimeUs += queueTimeUs;
         vdec_temp_stats.submittedFrames++;
         if (need_idr_on_resume) {
             // We dropped at least one frame while the decoder was in a
@@ -289,17 +318,37 @@ void vdec_stat_submit(const struct VIDEO_STATS *src, unsigned long now) {
     stats.totalFps = (float) stats.totalFrames / ((float) delta / 1000);
     stats.receivedFps = (float) stats.receivedFrames / ((float) delta / 1000);
     stats.decodedFps = (float) stats.submittedFrames / ((float) delta / 1000);
+    if (stats.captureLatencyFrames > 0) {
+        vdec_host_latency = (float) stats.totalCaptureLatency / (float) stats.captureLatencyFrames / 10.0f;
+    }
+    stats.avgHostLatency = vdec_host_latency;
     LiGetEstimatedRttInfo(&stats.rtt, &stats.rttVariance);
     // Epoch before enabled: a switch-on bumps the epoch first, so seeing it enabled here means any
     // sample queried below was taken after ss4s cleared its counter, or carries a stale epoch.
     int epoch = vdec_stats_epoch();
-    if (!SDL_AtomicGet(&vdec_stats_enabled)) {
+    bool shown = SDL_AtomicGet(&vdec_stats_enabled) != 0;
+#if TARGET_WEBOS
+    bool logging = access(STATS_LOG_SWITCH, F_OK) == 0;
+#else
+    bool logging = false;
+#endif
+    static bool forced = false;
+    if (!shown && (logging || forced)) {
+        // The overlay switches this off when it closes. Harmless when it is already on.
+        // Under the lock, because the UI thread may be opening the overlay right now.
+        SDL_LockMutex(session->mutex);
+        SS4S_PlayerSetVideoStatsEnabled(player, logging || session->video_stats_enabled);
+        SDL_UnlockMutex(session->mutex);
+        forced = logging;
+    }
+    if (!shown && !logging) {
         // Nothing is sampled while hidden
         return;
     }
     struct VIDEO_INFO info = vdec_stream_info;
     int latencyUs = 0;
-    if (SS4S_PlayerGetVideoLatency(player, 0, &latencyUs)) {
+    // Only collected while shown
+    if (shown && SS4S_PlayerGetVideoLatency(player, 0, &latencyUs)) {
         stats.avgDecoderLatency = (float) latencyUs / 1000.0f;
         info.has_decoder_latency = true;
     } else {
@@ -307,7 +356,59 @@ void vdec_stat_submit(const struct VIDEO_STATS *src, unsigned long now) {
         stats.avgDecoderLatency = 0;
         info.has_decoder_latency = false;
     }
-    vdec_stats_post(&stats, &info, epoch);
+    int screenUs = vdec_screen_latency_us();
+    info.has_screen_latency = screenUs >= 0;
+    stats.avgScreenLatency = screenUs >= 0 ? (float) screenUs / 1000.0f : 0;
+#if TARGET_WEBOS
+    if (logging) {
+        vdec_stats_log(&stats, &info, shown);
+    }
+#endif
+    if (shown) {
+        vdec_stats_post(&stats, &info, epoch);
+    }
+}
+
+float vdec_total_latency(const struct VIDEO_STATS *stats, const struct VIDEO_INFO *info) {
+    if (!info->has_screen_latency || !info->has_host_latency || stats->receivedFrames == 0 ||
+        stats->submittedFrames == 0) {
+        return -1;
+    }
+    return stats->avgHostLatency + (float) stats->rtt / 2.0f +
+           (float) stats->totalReassemblyTimeUs / (float) stats->receivedFrames / 1000.0f +
+           (float) stats->totalQueueTimeUs / (float) stats->submittedFrames / 1000.0f +
+           stats->avgScreenLatency;
+}
+
+#if TARGET_WEBOS
+void vdec_stats_log(const struct VIDEO_STATS *stats, const struct VIDEO_INFO *info, bool shown) {
+    FILE *f = fopen(STATS_LOG_FILE, "a");
+    if (f == NULL) { return; }
+    // It is in memory: about two hours, then start over
+    if (ftell(f) > 1024 * 1024 && (f = freopen(STATS_LOG_FILE, "w", f)) == NULL) { return; }
+    char now[16];
+    time_t t = time(NULL);
+    struct tm tm;
+    strftime(now, sizeof(now), "%H:%M:%S", localtime_r(&t, &tm));
+    fprintf(f, "%s %s %dx%d fps=%.1f drop=%u rtt=%u host=%.2f screen=%.2f total=%.2f menu=%d\n", now, info->format,
+            info->width, info->height, stats->receivedFps, stats->networkDroppedFrames, stats->rtt,
+            stats->avgHostLatency, info->has_screen_latency ? stats->avgScreenLatency : -1, vdec_total_latency(stats, info), shown);
+    fclose(f);
+}
+#endif
+
+int vdec_screen_latency_us() {
+#if TARGET_WEBOS
+    static int (*fn)(void) = NULL;
+    static bool resolved = false;
+    if (!resolved) {
+        fn = (int (*)(void)) dlsym(RTLD_DEFAULT, "ss4s_screen_latency_us");
+        resolved = true;
+    }
+    return fn != NULL ? fn() : -1;
+#else
+    return -1;
+#endif
 }
 
 void stream_info_parse_size(PDECODE_UNIT decodeUnit, struct VIDEO_INFO *info) {

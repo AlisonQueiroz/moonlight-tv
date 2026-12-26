@@ -31,12 +31,17 @@ typedef struct VIDEO_STATS {
     uint32_t submittedFrames;
     uint32_t totalReassemblyTimeUs;
     uint32_t totalSubmitTimeUs;
+    uint32_t totalQueueTimeUs;
     unsigned long measurementStartTimestamp;
     uint32_t totalCaptureLatency;
+    // Frames that carry a host latency; repeated frames do not
+    uint32_t captureLatencyFrames;
     float totalFps;
     float receivedFps;
     float decodedFps;
     float avgDecoderLatency;
+    float avgScreenLatency;
+    float avgHostLatency;
     uint32_t rtt, rttVariance;
 } VIDEO_STATS;
 
@@ -46,6 +51,7 @@ typedef struct VIDEO_INFO {
     int height;
     bool has_host_latency;
     bool has_decoder_latency;
+    bool has_screen_latency;
 } VIDEO_INFO;
 
 typedef struct AUDIO_INFO {

@@ -84,6 +84,7 @@ void streaming_stats_publish(streaming_stats_snapshot_t *snapshot) {
 // Called when stats go from hidden to shown: nothing was sampled meanwhile, so the old figure is stale
 static void stats_reopened(void) {
     displayed.info.has_decoder_latency = false;
+    displayed.info.has_screen_latency = false;
 }
 
 bool streaming_refresh_stats() {
@@ -114,8 +115,7 @@ bool streaming_refresh_stats() {
         lv_label_set_text_fmt(controller->stats_items.drop_rate, "%.2f%%",
                               (float) dst->networkDroppedFrames / (float) dst->totalFrames * 100);
         if (info->has_host_latency) {
-            float avgCapLatency = (float) dst->totalCaptureLatency / (float) dst->submittedFrames / 10.0f;
-            lv_label_set_text_fmt(controller->stats_items.host_latency, "avg %.2f ms", avgCapLatency);
+            lv_label_set_text_fmt(controller->stats_items.host_latency, "avg %.2f ms", dst->avgHostLatency);
         } else {
             lv_label_set_text_fmt(controller->stats_items.host_latency, "not available");
         }
@@ -126,10 +126,17 @@ bool streaming_refresh_stats() {
         } else {
             lv_label_set_text_fmt(controller->stats_items.vdec_latency, "not available");
         }
+        float total = vdec_total_latency(dst, info);
+        if (total >= 0) {
+            lv_label_set_text_fmt(controller->stats_items.total_latency, "avg %.2f ms", total);
+        } else {
+            lv_label_set_text_fmt(controller->stats_items.total_latency, "not available");
+        }
     } else {
         lv_label_set_text(controller->stats_items.drop_rate, "-");
         lv_label_set_text_fmt(controller->stats_items.host_latency, "-");
         lv_label_set_text_fmt(controller->stats_items.vdec_latency, "-");
+        lv_label_set_text_fmt(controller->stats_items.total_latency, "-");
     }
     return true;
 }
