@@ -346,6 +346,16 @@ msgstr ""
 msgid "Resolution and FPS"
 msgstr ""
 
+#: src/app/ui/settings/panes/basic.pane.c
+#, c-format
+msgid "Use recommended: %d Mbps"
+msgstr ""
+
+#: src/app/ui/settings/panes/basic.pane.c
+#, c-format
+msgid "Using recommended: %d Mbps"
+msgstr ""
+
 #: src/app/ui/settings/panes/basic.pane.c:145
 msgid "Video bitrate"
 msgstr ""

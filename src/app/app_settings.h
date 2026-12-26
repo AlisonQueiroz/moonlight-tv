@@ -102,4 +102,13 @@ void settings_clear(app_settings_t *config);
 
 int settings_optimal_bitrate(const SS4S_VideoCapabilities *capabilities, int w, int h, int fps);
 
+/**
+ * Bitrate to offer to the user for this decoder and picture size. Measured values are used on the TV they come from
+ * (see deploy/webos/webos4-k5lp); anything else gets settings_optimal_bitrate.
+ * @param video_module ID of the video decoder module, may be NULL
+ * @param hevc Whether H.265 is allowed
+ */
+int settings_recommended_bitrate(const char *video_module, const SS4S_VideoCapabilities *capabilities, bool hevc,
+                                 int w, int h, int fps);
+
 bool audio_config_valid(int config);

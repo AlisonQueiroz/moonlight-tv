@@ -5,6 +5,10 @@
 #include <string.h>
 #include <errno.h>
 
+#if TARGET_WEBOS
+#include <dlfcn.h>
+#endif
+
 #include <ini.h>
 
 #include "util/ini_ext.h"
@@ -203,6 +207,42 @@ int settings_optimal_bitrate(const SS4S_VideoCapabilities *capabilities, int w, 
         return calculated;
     }
     return (int) (calculated < suggested_max ? calculated : suggested_max);
+}
+
+
+int settings_recommended_bitrate(const char *video_module, const SS4S_VideoCapabilities *capabilities, bool hevc,
+                                 int w, int h, int fps) {
+    int measured = 0;
+#if TARGET_WEBOS
+    // The helper library is only installed on the TV these were measured on, see deploy/webos/webos4-k5lp
+    if (video_module != NULL && dlsym(RTLD_DEFAULT, "ndl_hires") != NULL) {
+        bool ndl = strcmp(video_module, "ndl-webos4") == 0;
+        bool smp = strcmp(video_module, "smp-webos4") == 0 && hevc;
+        switch (ndl || smp ? RES_MERGE(w, h) : 0) {
+            case RES_720P:
+                measured = 30000;
+                break;
+            case RES_1080P:
+                measured = 60000;
+                break;
+            case RES_1440P:
+                measured = 80000;
+                break;
+            case RES_4K:
+                measured = smp ? 60000 : 0;
+                break;
+            default:
+                break;
+        }
+    }
+#else
+    (void) video_module;
+    (void) hevc;
+#endif
+    if (measured == 0) {
+        return settings_optimal_bitrate(capabilities, w, h, fps);
+    }
+    return fps > 0 && fps < 60 ? measured * fps / 60 : measured;
 }
 
 

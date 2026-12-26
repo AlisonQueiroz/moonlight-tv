@@ -20,6 +20,10 @@ deploy/webos/webos4-k5lp/build.sh out/                                    # make
 
 Create the file in the app's `cache` folder: `eos.off` (H.264 marker), `smp-eos.off` (HEVC marker) or `smp-pts.off` (even timestamps) for the next stream, `ndl-hires.off` (above 1080p) after restarting the app. Frame timing is only sent if `cache/phase.host` holds the PC's address.
 
+## Recommended bitrate
+
+With the helper library present, "Use recommended" in Basic Settings offers measured values at 60 fps: 720p 30, 1080p 60, 1440p 80 and 4K (SMP, H.265) 60 Mbps. More than that hardly improves the picture, even in scenes full of small moving detail. Between 40 and 80 Mbps the bitrate costs about 1 ms.
+
 ## Latency without the overlay
 
 `touch /tmp/moonlight-stats.on` on the TV: while streaming, a line per second goes to `/tmp/moonlight-stats.log`, also with the overlay hidden. Delete the file to stop. Having the overlay open made no measurable difference to the latency.

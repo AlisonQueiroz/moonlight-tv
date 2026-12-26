@@ -14,10 +14,13 @@ typedef struct {
     settings_controller_t *parent;
     // Limits of the decoder chosen in settings, which may not be running until the app restarts
     SS4S_VideoCapabilities video_cap;
+    const char *video_module;
 
     lv_obj_t *res_warning;
     lv_obj_t *bitrate_label;
     lv_obj_t *bitrate_slider;
+    lv_obj_t *bitrate_recommended;
+    lv_obj_t *bitrate_recommended_label;
     lv_obj_t *bitrate_warning;
 
     pref_dropdown_string_entry_t *lang_entries;
@@ -32,11 +35,15 @@ static lv_obj_t *create_obj(lv_fragment_t *self, lv_obj_t *container);
 
 static void on_bitrate_changed(lv_event_t *e);
 
+static void on_bitrate_recommended_clicked(lv_event_t *e);
+
 static void on_res_fps_updated(lv_event_t *e);
 
 static void on_fullscreen_updated(lv_event_t *e);
 
 static void update_bitrate_label(basic_pane_t *pane);
+
+static int recommended_bitrate(const basic_pane_t *pane);
 
 static void init_locale_entries(basic_pane_t *pane);
 
@@ -44,7 +51,7 @@ static void pref_mark_restart_cb(lv_event_t *e);
 
 static void update_bitrate_hint(basic_pane_t *pane);
 
-static SS4S_VideoCapabilities chosen_video_cap(app_t *app);
+static SS4S_VideoCapabilities chosen_video_cap(app_t *app, const char **module_id);
 
 const lv_fragment_class_t settings_pane_basic_cls = {
     .constructor_cb = pane_ctor,
@@ -57,7 +64,7 @@ const lv_fragment_class_t settings_pane_basic_cls = {
 static void pane_ctor(lv_fragment_t *self, void *args) {
     basic_pane_t *pane = (basic_pane_t *) self;
     pane->parent = args;
-    pane->video_cap = chosen_video_cap(pane->parent->app);
+    pane->video_cap = chosen_video_cap(pane->parent->app, &pane->video_module);
 #ifdef FEATURE_I18N_LANGUAGE_SETTINGS
     init_locale_entries(pane);
 #endif
@@ -128,6 +135,12 @@ static lv_obj_t *create_obj(lv_fragment_t *self, lv_obj_t *container) {
     lv_obj_add_event_cb(bitrate_slider, on_bitrate_changed, LV_EVENT_VALUE_CHANGED, self);
     pane->bitrate_slider = bitrate_slider;
 
+    lv_obj_t *recommended = lv_btn_create(view);
+    lv_obj_add_flag(recommended, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_add_event_cb(recommended, on_bitrate_recommended_clicked, LV_EVENT_CLICKED, self);
+    pane->bitrate_recommended = recommended;
+    pane->bitrate_recommended_label = lv_label_create(recommended);
+
     pane->bitrate_warning = lv_label_create(view);
     lv_obj_add_flag(pane->bitrate_warning, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_width(pane->bitrate_warning, LV_PCT(100));
@@ -169,6 +182,14 @@ static void on_bitrate_changed(lv_event_t *e) {
     update_bitrate_hint(pane);
 }
 
+static void on_bitrate_recommended_clicked(lv_event_t *e) {
+    basic_pane_t *pane = lv_event_get_user_data(e);
+    lv_slider_set_value(pane->bitrate_slider, recommended_bitrate(pane) / BITRATE_STEP, LV_ANIM_OFF);
+    app_configuration->stream.bitrate = lv_slider_get_value(pane->bitrate_slider) * BITRATE_STEP;
+    update_bitrate_label(pane);
+    update_bitrate_hint(pane);
+}
+
 static void on_res_fps_updated(lv_event_t *e) {
     basic_pane_t *pane = lv_event_get_user_data(e);
     int bitrate = settings_optimal_bitrate(&pane->video_cap, app_configuration->stream.width,
@@ -196,11 +217,29 @@ static void on_fullscreen_updated(lv_event_t *e) {
 
 static void update_bitrate_label(basic_pane_t *pane) {
     lv_label_set_text_fmt(pane->bitrate_label, locstr("Video bitrate - %d kbps"), app_configuration->stream.bitrate);
+    int recommended = recommended_bitrate(pane);
+    bool in_use = app_configuration->stream.bitrate == recommended;
+    lv_label_set_text_fmt(pane->bitrate_recommended_label,
+                          in_use ? locstr("Using recommended: %d Mbps") : locstr("Use recommended: %d Mbps"),
+                          recommended / 1000);
+    // Still focusable when there is nothing to change, or the focus would be lost right after a click
+    lv_obj_set_style_bg_opa(pane->bitrate_recommended, in_use ? LV_OPA_40 : LV_OPA_COVER, 0);
+}
+
+static int recommended_bitrate(const basic_pane_t *pane) {
+    int bitrate = settings_recommended_bitrate(pane->video_module, &pane->video_cap, app_configuration->hevc,
+                                               app_configuration->stream.width, app_configuration->stream.height,
+                                               app_configuration->stream.fps);
+    // What the slider can hold
+    bitrate = LV_CLAMP(lv_slider_get_min_value(pane->bitrate_slider), bitrate / BITRATE_STEP,
+                       lv_slider_get_max_value(pane->bitrate_slider));
+    return bitrate * BITRATE_STEP;
 }
 
 static void update_bitrate_hint(basic_pane_t *pane) {
     if (pane->video_cap.suggestedBitrate > 0 &&
-        app_configuration->stream.bitrate > pane->video_cap.suggestedBitrate) {
+        app_configuration->stream.bitrate > pane->video_cap.suggestedBitrate &&
+        app_configuration->stream.bitrate > recommended_bitrate(pane)) {
         lv_obj_clear_flag(pane->bitrate_warning, LV_OBJ_FLAG_HIDDEN);
         lv_label_set_text_static(pane->bitrate_warning, locstr("Higher bitrate may cause performance issue, "
                                                                "try with caution."));
@@ -209,13 +248,15 @@ static void update_bitrate_hint(basic_pane_t *pane) {
     }
 }
 
-static SS4S_VideoCapabilities chosen_video_cap(app_t *app) {
+static SS4S_VideoCapabilities chosen_video_cap(app_t *app, const char **module_id) {
     const SS4S_ModulePreferences preferences = {
         .audio_module = app_configuration->audio_backend,
         .video_module = app_configuration->decoder,
     };
     SS4S_ModuleSelection selection = {0};
     SS4S_ModulesSelect(&app->ss4s.modules, &preferences, &selection, false);
+    const SS4S_ModuleInfo *module = selection.video_module ? selection.video_module : app->ss4s.selection.video_module;
+    *module_id = module ? SS4S_ModuleInfoGetId(module) : NULL;
     if (selection.video_module == NULL || selection.video_module == app->ss4s.selection.video_module) {
         return app->ss4s.video_cap;
     }
