@@ -9,6 +9,32 @@
 #include "util/i18n.h"
 #include "logging.h"
 
+/** Resolution and bitrate to use for one goal, the rest comes from settings_recommended() for that resolution. */
+typedef struct {
+    const char *name;
+    const char *desc;
+    int width, height;
+    /** 0 for the recommended one */
+    int bitrate;
+} stream_profile_t;
+
+// Delay and picture quality measured on the TV that settings_recommended() knows, see deploy/webos/webos4-k5lp
+static const stream_profile_t stream_profiles[] = {
+    {translatable("Lowest latency"),
+     translatable("Fastest response to the controller, in 1080p. For action, racing and fighting games."), 1920, 1080},
+    {translatable("Balanced"),
+     translatable("Sharper picture in 1440p, with a little more delay."), 2560, 1440},
+    {translatable("Best picture"),
+     translatable("4K, with the longest delay. For slower games, and ones that your computer runs in 4K at 60 FPS."),
+     3840, 2160},
+    {translatable("Weak network"),
+     translatable("A third of the data, for Wi-Fi or an unstable connection. Less detail in busy scenes."),
+     1920, 1080, 20000},
+};
+
+#define NUM_PROFILES ((int) (sizeof(stream_profiles) / sizeof(stream_profile_t)))
+#define PROFILE_CUSTOM NUM_PROFILES
+
 typedef struct {
     lv_fragment_t base;
     settings_controller_t *parent;
@@ -16,6 +42,13 @@ typedef struct {
     SS4S_VideoCapabilities video_cap;
     const char *video_module;
 
+    // NULL when there are no profiles for this device
+    lv_obj_t *profile_dropdown;
+    lv_obj_t *profile_desc;
+    pref_dropdown_int_entry_t profile_entries[NUM_PROFILES + 1];
+    int profile;
+    lv_obj_t *res_dropdown;
+    lv_obj_t *fps_dropdown;
     lv_obj_t *res_warning;
     lv_obj_t *bitrate_label;
     lv_obj_t *bitrate_slider;
@@ -44,6 +77,22 @@ static void on_fullscreen_updated(lv_event_t *e);
 static void update_bitrate_label(basic_pane_t *pane);
 
 static int recommended_bitrate(const basic_pane_t *pane);
+
+static void apply_recommended(basic_pane_t *pane, const settings_recommended_t *best);
+
+static void update_res_warning(basic_pane_t *pane);
+
+static void create_profiles(basic_pane_t *pane, lv_obj_t *view);
+
+static void on_profile_changed(lv_event_t *e);
+
+static void update_profile(basic_pane_t *pane);
+
+static int current_profile(const basic_pane_t *pane);
+
+static bool is_in_use(const basic_pane_t *pane, const settings_recommended_t *settings);
+
+static int max_bitrate(const basic_pane_t *pane);
 
 static void init_locale_entries(basic_pane_t *pane);
 
@@ -84,6 +133,7 @@ static lv_obj_t *create_obj(lv_fragment_t *self, lv_obj_t *container) {
     lv_obj_t *view = pref_pane_container(container);
     lv_obj_set_layout(view, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(view, LV_FLEX_FLOW_ROW_WRAP);
+    create_profiles(pane, view);
     pref_title_label(view, locstr("Resolution and FPS"));
 
 
@@ -104,9 +154,17 @@ static lv_obj_t *create_obj(lv_fragment_t *self, lv_obj_t *container) {
         max_height = native_height;
     }
 
+    settings_recommended_t best;
+    if (settings_recommended(3840, 2160, &best)) {
+        // Another decoder of this device plays it, and the recommended settings select that decoder
+        max_width = native_width;
+        max_height = native_height;
+    }
+
     lv_obj_t *res_dropdown = pref_dropdown_res(view, native_width, native_height, max_width, max_height,
                                                &app_configuration->stream.width, &app_configuration->stream.height);
     lv_obj_set_width(res_dropdown, LV_PCT(60));
+    pane->res_dropdown = res_dropdown;
     lv_obj_add_event_cb(res_dropdown, on_res_fps_updated, LV_EVENT_VALUE_CHANGED, self);
 
     unsigned int max_fps = pane->video_cap.maxFps;
@@ -115,9 +173,16 @@ static lv_obj_t *create_obj(lv_fragment_t *self, lv_obj_t *container) {
         max_fps = parent->panel_fps;
     }
 #endif
-    const static int fps_options[] = {30, 60, 90, 120, 144, 240, 0};
+    const static int panel_fps_options[] = {30, 60, 90, 120, 144, 240, 0}, double_fps_options[] = {30, 60, 120, 0};
+    const int *fps_options = panel_fps_options;
+    // Twice the panel's rate, for the lower latency
+    if (max_fps == 60 && settings_recommended(1920, 1080, &best) && best.fps == 120) {
+        max_fps = 120;
+        fps_options = double_fps_options;
+    }
     lv_obj_t *fps_dropdown = pref_dropdown_fps(view, fps_options, (int) max_fps, &app_configuration->stream.fps);
     lv_obj_set_flex_grow(fps_dropdown, 1);
+    pane->fps_dropdown = fps_dropdown;
     lv_obj_add_event_cb(fps_dropdown, on_res_fps_updated, LV_EVENT_VALUE_CHANGED, self);
 
     pane->res_warning = lv_label_create(view);
@@ -129,8 +194,7 @@ static lv_obj_t *create_obj(lv_fragment_t *self, lv_obj_t *container) {
 
     pane->bitrate_label = pref_title_label(view, locstr("Video bitrate"));
 
-    unsigned int max = pane->video_cap.maxBitrate ? pane->video_cap.maxBitrate : 100000;
-    lv_obj_t *bitrate_slider = pref_slider(view, &app_configuration->stream.bitrate, 5000, (int) max, BITRATE_STEP);
+    lv_obj_t *bitrate_slider = pref_slider(view, &app_configuration->stream.bitrate, 5000, max_bitrate(pane), BITRATE_STEP);
     lv_obj_set_width(bitrate_slider, LV_PCT(100));
     lv_obj_add_event_cb(bitrate_slider, on_bitrate_changed, LV_EVENT_VALUE_CHANGED, self);
     pane->bitrate_slider = bitrate_slider;
@@ -170,6 +234,7 @@ static lv_obj_t *create_obj(lv_fragment_t *self, lv_obj_t *container) {
     lv_obj_set_width(language_dropdown, LV_PCT(100));
 #endif
 
+    update_res_warning(pane);
     update_bitrate_label(pane);
     update_bitrate_hint(pane);
 
@@ -184,10 +249,106 @@ static void on_bitrate_changed(lv_event_t *e) {
 
 static void on_bitrate_recommended_clicked(lv_event_t *e) {
     basic_pane_t *pane = lv_event_get_user_data(e);
+    settings_recommended_t best;
+    if (settings_recommended(app_configuration->stream.width, app_configuration->stream.height, &best)) {
+        apply_recommended(pane, &best);
+    }
     lv_slider_set_value(pane->bitrate_slider, recommended_bitrate(pane) / BITRATE_STEP, LV_ANIM_OFF);
     app_configuration->stream.bitrate = lv_slider_get_value(pane->bitrate_slider) * BITRATE_STEP;
+    update_res_warning(pane);
     update_bitrate_label(pane);
     update_bitrate_hint(pane);
+}
+
+/** Everything but the bitrate, which needs the limits of the new decoder. */
+static void apply_recommended(basic_pane_t *pane, const settings_recommended_t *best) {
+    if (pane->video_module == NULL || strcmp(pane->video_module, best->video_module) != 0) {
+        free(app_configuration->decoder);
+        app_configuration->decoder = strdup(best->decoder);
+        pane->video_cap = chosen_video_cap(pane->parent->app, &pane->video_module);
+        pane->parent->needs_restart = true;
+        lv_slider_set_range(pane->bitrate_slider, 5000 / BITRATE_STEP, max_bitrate(pane) / BITRATE_STEP);
+    }
+    if (best->hevc) {
+        app_configuration->hevc = true;
+    }
+    pref_dropdown_fps_set(pane->fps_dropdown, best->fps);
+}
+
+static void create_profiles(basic_pane_t *pane, lv_obj_t *view) {
+    settings_recommended_t best;
+    if (!settings_recommended(1920, 1080, &best)) {
+        return;
+    }
+    for (int i = 0; i < NUM_PROFILES; i++) {
+        pane->profile_entries[i].name = locstr(stream_profiles[i].name);
+        pane->profile_entries[i].value = i;
+    }
+    pane->profile_entries[PROFILE_CUSTOM].name = locstr("Custom");
+    pane->profile_entries[PROFILE_CUSTOM].value = PROFILE_CUSTOM;
+    pane->profile = current_profile(pane);
+
+    pref_title_label(view, locstr("Profile"));
+    pane->profile_dropdown = pref_dropdown_int(view, pane->profile_entries, NUM_PROFILES + 1, &pane->profile, NULL);
+    lv_obj_set_width(pane->profile_dropdown, LV_PCT(100));
+    lv_obj_add_event_cb(pane->profile_dropdown, on_profile_changed, LV_EVENT_VALUE_CHANGED, pane);
+    pane->profile_desc = pref_desc_label(view, NULL, false);
+    lv_obj_set_width(pane->profile_desc, LV_PCT(100));
+}
+
+static void on_profile_changed(lv_event_t *e) {
+    basic_pane_t *pane = lv_event_get_user_data(e);
+    settings_recommended_t best;
+    if (pane->profile >= 0 && pane->profile < NUM_PROFILES) {
+        const stream_profile_t *profile = &stream_profiles[pane->profile];
+        if (settings_recommended(profile->width, profile->height, &best)) {
+            pref_dropdown_res_set(pane->res_dropdown, profile->width, profile->height);
+            apply_recommended(pane, &best);
+            int bitrate = profile->bitrate ? profile->bitrate : best.bitrate;
+            lv_slider_set_value(pane->bitrate_slider, bitrate / BITRATE_STEP, LV_ANIM_OFF);
+            app_configuration->stream.bitrate = lv_slider_get_value(pane->bitrate_slider) * BITRATE_STEP;
+        }
+    }
+    // "Custom" changes nothing, so the profile that matches the settings gets selected again
+    update_res_warning(pane);
+    update_bitrate_label(pane);
+    update_bitrate_hint(pane);
+}
+
+/** Shows the profile that matches the settings, whichever way they were changed. */
+static void update_profile(basic_pane_t *pane) {
+    if (pane->profile_dropdown == NULL) {
+        return;
+    }
+    pane->profile = current_profile(pane);
+    lv_dropdown_set_selected(pane->profile_dropdown, pane->profile);
+    lv_label_set_text(pane->profile_desc, pane->profile == PROFILE_CUSTOM
+                                          ? locstr("Your own settings. Choose a profile to change them all at once.")
+                                          : locstr(stream_profiles[pane->profile].desc));
+}
+
+static int current_profile(const basic_pane_t *pane) {
+    settings_recommended_t best;
+    for (int i = 0; i < NUM_PROFILES; i++) {
+        const stream_profile_t *profile = &stream_profiles[i];
+        if (app_configuration->stream.width != profile->width || app_configuration->stream.height != profile->height ||
+            !settings_recommended(profile->width, profile->height, &best)) {
+            continue;
+        }
+        if (profile->bitrate) {
+            best.bitrate = profile->bitrate;
+        }
+        if (is_in_use(pane, &best)) {
+            return i;
+        }
+    }
+    return PROFILE_CUSTOM;
+}
+
+static bool is_in_use(const basic_pane_t *pane, const settings_recommended_t *settings) {
+    return app_configuration->stream.bitrate == settings->bitrate && app_configuration->stream.fps == settings->fps &&
+           (!settings->hevc || app_configuration->hevc) && pane->video_module != NULL &&
+           strcmp(pane->video_module, settings->video_module) == 0;
 }
 
 static void on_res_fps_updated(lv_event_t *e) {
@@ -198,7 +359,26 @@ static void on_res_fps_updated(lv_event_t *e) {
         lv_slider_set_value(pane->bitrate_slider, bitrate / BITRATE_STEP, LV_ANIM_OFF);
         app_configuration->stream.bitrate = lv_slider_get_value(pane->bitrate_slider) * BITRATE_STEP;
     }
-    if (app_configuration->stream.width > 1920 && app_configuration->stream.height > 1080 &&
+    update_res_warning(pane);
+    update_bitrate_label(pane);
+    update_bitrate_hint(pane);
+}
+
+static void update_res_warning(basic_pane_t *pane) {
+    int known_max = settings_max_fps(pane->video_module, app_configuration->hevc, app_configuration->stream.width,
+                                     app_configuration->stream.height);
+    settings_recommended_t best;
+    if (app_configuration->stream.width > 2560 && pane->video_module != NULL &&
+        settings_recommended(app_configuration->stream.width, app_configuration->stream.height, &best) &&
+        strcmp(pane->video_module, best.video_module) != 0) {
+        lv_obj_clear_flag(pane->res_warning, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text_static(pane->res_warning, locstr("This decoder plays up to 1440p. Use the recommended settings "
+                                                           "for 4K."));
+    } else if (known_max > 0 && app_configuration->stream.fps > known_max) {
+        lv_obj_clear_flag(pane->res_warning, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text_static(pane->res_warning, locstr("This TV plays 120 FPS only up to 1080p, with SMP and H.265. "
+                                                           "60 FPS will be used."));
+    } else if (app_configuration->stream.width > 1920 && app_configuration->stream.height > 1080 &&
         app_configuration->stream.fps > 60) {
         lv_obj_clear_flag(pane->res_warning, LV_OBJ_FLAG_HIDDEN);
         lv_label_set_text_static(pane->res_warning, locstr("Your computer may not perform well when using this "
@@ -206,8 +386,6 @@ static void on_res_fps_updated(lv_event_t *e) {
     } else {
         lv_obj_add_flag(pane->res_warning, LV_OBJ_FLAG_HIDDEN);
     }
-    update_bitrate_label(pane);
-    update_bitrate_hint(pane);
 }
 
 static void on_fullscreen_updated(lv_event_t *e) {
@@ -219,11 +397,25 @@ static void update_bitrate_label(basic_pane_t *pane) {
     lv_label_set_text_fmt(pane->bitrate_label, locstr("Video bitrate - %d kbps"), app_configuration->stream.bitrate);
     int recommended = recommended_bitrate(pane);
     bool in_use = app_configuration->stream.bitrate == recommended;
-    lv_label_set_text_fmt(pane->bitrate_recommended_label,
-                          in_use ? locstr("Using recommended: %d Mbps") : locstr("Use recommended: %d Mbps"),
-                          recommended / 1000);
+    settings_recommended_t best;
+    if (settings_recommended(app_configuration->stream.width, app_configuration->stream.height, &best)) {
+        in_use = is_in_use(pane, &best);
+        lv_label_set_text_fmt(pane->bitrate_recommended_label,
+                              in_use ? locstr("Using recommended: %s, %s, %d FPS, %d Mbps")
+                                     : locstr("Use recommended: %s, %s, %d FPS, %d Mbps"),
+                              best.decoder_name, best.hevc ? "H.265" : "H.264", best.fps, best.bitrate / 1000);
+    } else {
+        lv_label_set_text_fmt(pane->bitrate_recommended_label,
+                              in_use ? locstr("Using recommended: %d Mbps") : locstr("Use recommended: %d Mbps"),
+                              recommended / 1000);
+    }
     // Still focusable when there is nothing to change, or the focus would be lost right after a click
     lv_obj_set_style_bg_opa(pane->bitrate_recommended, in_use ? LV_OPA_40 : LV_OPA_COVER, 0);
+    update_profile(pane);
+}
+
+static int max_bitrate(const basic_pane_t *pane) {
+    return pane->video_cap.maxBitrate ? (int) pane->video_cap.maxBitrate : 100000;
 }
 
 static int recommended_bitrate(const basic_pane_t *pane) {

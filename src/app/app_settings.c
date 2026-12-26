@@ -210,6 +210,61 @@ int settings_optimal_bitrate(const SS4S_VideoCapabilities *capabilities, int w, 
 }
 
 
+int settings_max_fps(const char *video_module, bool hevc, int w, int h) {
+#if TARGET_WEBOS
+    // Only where it was measured, see deploy/webos/webos4-k5lp: this decoder plays H.265 at 120 fps up to 1080p on a 60 Hz panel,
+    // and shows each picture about 12 ms sooner. Larger pictures are refused, and the NDL decoder falls behind and stops.
+    if (video_module != NULL && dlsym(RTLD_DEFAULT, "ndl_hires") != NULL) {
+        if (strcmp(video_module, "smp-webos4") == 0) {
+            return hevc && w * h <= 1920 * 1088 ? 120 : 60;
+        }
+        if (strcmp(video_module, "ndl-webos4") == 0) {
+            return 60;
+        }
+    }
+#else
+    (void) video_module;
+    (void) hevc;
+    (void) w;
+    (void) h;
+#endif
+    return 0;
+}
+
+bool settings_recommended(int w, int h, settings_recommended_t *result) {
+#if TARGET_WEBOS
+    // Delay measured end to end on the TV, see deploy/webos/webos4-k5lp: at 1080p SMP at 120 fps is ~13 ms ahead of NDL, at 1440p
+    // NDL is the faster one, and only SMP plays 4K.
+    static const settings_recommended_t smp = {"smp", "smp-webos4", "SMP", true, 120, 0};
+    static const settings_recommended_t ndl = {"ndl", "ndl-webos4", "NDL", false, 60, 0};
+    if (dlsym(RTLD_DEFAULT, "ndl_hires") == NULL) {
+        return false;
+    }
+    switch (RES_MERGE(w, h)) {
+        case RES_720P:
+        case RES_1080P:
+            *result = smp;
+            break;
+        case RES_1440P:
+            *result = ndl;
+            break;
+        case RES_4K:
+            *result = smp;
+            result->fps = 60;
+            break;
+        default:
+            return false;
+    }
+    result->bitrate = settings_recommended_bitrate(result->video_module, NULL, result->hevc, w, h, result->fps);
+    return true;
+#else
+    (void) w;
+    (void) h;
+    (void) result;
+    return false;
+#endif
+}
+
 int settings_recommended_bitrate(const char *video_module, const SS4S_VideoCapabilities *capabilities, bool hevc,
                                  int w, int h, int fps) {
     int measured = 0;
@@ -229,7 +284,7 @@ int settings_recommended_bitrate(const char *video_module, const SS4S_VideoCapab
                 measured = 80000;
                 break;
             case RES_4K:
-                measured = smp ? 60000 : 0;
+                measured = smp ? 80000 : 0;
                 break;
             default:
                 break;

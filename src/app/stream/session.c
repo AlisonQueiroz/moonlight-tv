@@ -306,6 +306,11 @@ void session_config_init(app_t *app, session_config_t *config, const SERVER_DATA
         }
     }
 
+    int max_fps = settings_max_fps(video_module, app_config->hevc, config->stream.width, config->stream.height);
+    if (max_fps > 0 && config->stream.fps > max_fps) {
+        config->stream.fps = max_fps;
+    }
+
     if (config->stream.bitrate < 0) {
         config->stream.bitrate = settings_optimal_bitrate(&video_cap, config->stream.width, config->stream.height,
                                                           config->stream.fps);

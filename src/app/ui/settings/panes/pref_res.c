@@ -133,6 +133,7 @@ lv_obj_t *pref_dropdown_res(lv_obj_t *parent, int native_w, int native_h, int ma
     lv_obj_t *dropdown = pref_dropdown_int_pair(parent, entries, num_entries, w_value, h_value,
                                                 should_write_resolution);
     ctx->dropdown = dropdown;
+    lv_obj_set_user_data(dropdown, ctx);
     ctx->selected_index = lv_dropdown_get_selected(dropdown);
     if (using_custom) {
         snprintf(ctx->custom_res_text, sizeof(ctx->custom_res_text), locstr("%d * %d (Custom)"), *w_value, *h_value);
@@ -143,6 +144,22 @@ lv_obj_t *pref_dropdown_res(lv_obj_t *parent, int native_w, int native_h, int ma
     lv_obj_add_event_cb(dropdown, dropdown_key_rel_cb, LV_EVENT_RELEASED, ctx);
     lv_obj_add_event_cb(dropdown, dropdown_delete_cb, LV_EVENT_DELETE, ctx);
     return dropdown;
+}
+
+void pref_dropdown_res_set(lv_obj_t *dropdown, int w, int h) {
+    pref_resolution_ctx_t *ctx = lv_obj_get_user_data(dropdown);
+    for (int i = 0; i < ctx->num_entries - 1; i++) {
+        if (ctx->entries[i].value_a == w && ctx->entries[i].value_b == h) {
+            *ctx->w_ref = w;
+            *ctx->h_ref = h;
+            ctx->selected_index = i;
+            ctx->change_ev_received = false;
+            lv_dropdown_set_selected(dropdown, i);
+            // Drop the text of a custom resolution
+            lv_dropdown_set_text(dropdown, NULL);
+            return;
+        }
+    }
 }
 
 static void dropdown_value_changed_cb(lv_event_t *e) {

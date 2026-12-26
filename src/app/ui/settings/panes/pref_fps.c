@@ -81,6 +81,7 @@ lv_obj_t *pref_dropdown_fps(lv_obj_t *parent, const int *options, int max, int *
     ctx->num_entries = num_entries;
     ctx->value_ref = value;
     ctx->dropdown = fps_dropdown;
+    lv_obj_set_user_data(fps_dropdown, ctx);
     ctx->selected_index = lv_dropdown_get_selected(fps_dropdown);
 
     if (has_custom_fps) {
@@ -93,6 +94,19 @@ lv_obj_t *pref_dropdown_fps(lv_obj_t *parent, const int *options, int max, int *
     return fps_dropdown;
 }
 
+void pref_dropdown_fps_set(lv_obj_t *dropdown, int fps) {
+    pref_dropdown_fps_ctx_t *ctx = lv_obj_get_user_data(dropdown);
+    for (int i = 0; i < ctx->num_entries - 1; i++) {
+        if (ctx->entries[i].value == fps) {
+            *ctx->value_ref = fps;
+            ctx->selected_index = i;
+            lv_dropdown_set_selected(dropdown, i);
+            // Drop the text of a custom rate
+            lv_dropdown_set_text(dropdown, NULL);
+            return;
+        }
+    }
+}
 
 void dropdown_fps_select_cb(lv_event_t *e) {
     pref_dropdown_fps_ctx_t *ctx = (pref_dropdown_fps_ctx_t *) lv_event_get_user_data(e);
@@ -106,6 +120,7 @@ void dropdown_fps_select_cb(lv_event_t *e) {
     lv_dropdown_set_text(ctx->dropdown, NULL);
     if (index != ctx->num_entries - 1) {
         // Set the value directly if it's not the custom FPS option
+        ctx->selected_index = index;
         return;
     }
     // Prevent the event from propagating further

@@ -359,6 +359,64 @@ msgid "Resolution and FPS"
 msgstr "Resolução e FPS"
 
 #: src/app/ui/settings/panes/basic.pane.c
+msgid "Profile"
+msgstr "Perfil"
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "Lowest latency"
+msgstr "Menor atraso"
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "Balanced"
+msgstr "Equilibrado"
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "Best picture"
+msgstr "Melhor imagem"
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "Weak network"
+msgstr "Rede fraca"
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "Custom"
+msgstr "Personalizado"
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "Fastest response to the controller, in 1080p. For action, racing and fighting games."
+msgstr "Resposta mais rápida ao controle, em 1080p. Para jogos de ação, corrida e luta."
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "Sharper picture in 1440p, with a little more delay."
+msgstr "Imagem mais nítida, em 1440p, com um pouco mais de atraso."
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "4K, with the longest delay. For slower games, and ones that your computer runs in 4K at 60 FPS."
+msgstr "Em 4K, com o maior atraso. Para jogos mais calmos e que o PC rode em 4K a 60 FPS."
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "A third of the data, for Wi-Fi or an unstable connection. Less detail in busy scenes."
+msgstr "Um terço dos dados, para Wi-Fi ou conexão instável. Perde detalhes em cenas agitadas."
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "Your own settings. Choose a profile to change them all at once."
+msgstr "Ajustes seus. Escolha um perfil para mudar tudo de uma vez."
+
+#: src/app/ui/settings/panes/basic.pane.c
+#, c-format
+msgid "Use recommended: %s, %s, %d FPS, %d Mbps"
+msgstr "Usar o recomendado: %s, %s, %d FPS, %d Mbps"
+
+#: src/app/ui/settings/panes/basic.pane.c
+#, c-format
+msgid "Using recommended: %s, %s, %d FPS, %d Mbps"
+msgstr "Usando o recomendado: %s, %s, %d FPS, %d Mbps"
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "This decoder plays up to 1440p. Use the recommended settings for 4K."
+msgstr "Este decodificador vai até 1440p. Para 4K, use o recomendado abaixo."
+
+#: src/app/ui/settings/panes/basic.pane.c
 #, c-format
 msgid "Use recommended: %d Mbps"
 msgstr "Usar o recomendado: %d Mbps"
@@ -614,3 +672,6 @@ msgstr "Fechar o jogo"
 msgid "Performance"
 msgstr ""
 
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "This TV plays 120 FPS only up to 1080p, with SMP and H.265. 60 FPS will be used."
+msgstr "Esta TV só reproduz 120 FPS até 1080p, com SMP e H.265. Serão usados 60 FPS."

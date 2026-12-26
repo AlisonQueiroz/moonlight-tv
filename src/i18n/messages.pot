@@ -347,6 +347,64 @@ msgid "Resolution and FPS"
 msgstr ""
 
 #: src/app/ui/settings/panes/basic.pane.c
+msgid "Profile"
+msgstr ""
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "Lowest latency"
+msgstr ""
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "Balanced"
+msgstr ""
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "Best picture"
+msgstr ""
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "Weak network"
+msgstr ""
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "Custom"
+msgstr ""
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "Fastest response to the controller, in 1080p. For action, racing and fighting games."
+msgstr ""
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "Sharper picture in 1440p, with a little more delay."
+msgstr ""
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "4K, with the longest delay. For slower games, and ones that your computer runs in 4K at 60 FPS."
+msgstr ""
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "A third of the data, for Wi-Fi or an unstable connection. Less detail in busy scenes."
+msgstr ""
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "Your own settings. Choose a profile to change them all at once."
+msgstr ""
+
+#: src/app/ui/settings/panes/basic.pane.c
+#, c-format
+msgid "Use recommended: %s, %s, %d FPS, %d Mbps"
+msgstr ""
+
+#: src/app/ui/settings/panes/basic.pane.c
+#, c-format
+msgid "Using recommended: %s, %s, %d FPS, %d Mbps"
+msgstr ""
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "This decoder plays up to 1440p. Use the recommended settings for 4K."
+msgstr ""
+
+#: src/app/ui/settings/panes/basic.pane.c
 #, c-format
 msgid "Use recommended: %d Mbps"
 msgstr ""
@@ -624,4 +682,8 @@ msgstr ""
 
 #: src/app/ui/streaming/streaming.view.c:120
 msgid "Performance"
+msgstr ""
+
+#: src/app/ui/settings/panes/basic.pane.c
+msgid "This TV plays 120 FPS only up to 1080p, with SMP and H.265. 60 FPS will be used."
 msgstr ""

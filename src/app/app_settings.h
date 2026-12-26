@@ -103,6 +103,28 @@ void settings_clear(app_settings_t *config);
 int settings_optimal_bitrate(const SS4S_VideoCapabilities *capabilities, int w, int h, int fps);
 
 /**
+ * Highest frame rate known to work for this decoder and size, 0 if not known. May be higher than the refresh rate of the panel.
+ */
+int settings_max_fps(const char *video_module, bool hevc, int w, int h);
+
+/** Full set of stream settings that gave the lowest measured delay for one resolution. */
+typedef struct settings_recommended_t {
+    /** Decoder group, as stored in app_settings_t.decoder */
+    const char *decoder;
+    /** Module of that group on this device */
+    const char *video_module;
+    const char *decoder_name;
+    bool hevc;
+    int fps;
+    int bitrate;
+} settings_recommended_t;
+
+/**
+ * @return false where nothing was measured: other devices, and other resolutions
+ */
+bool settings_recommended(int w, int h, settings_recommended_t *result);
+
+/**
  * Bitrate to offer to the user for this decoder and picture size. Measured values are used on the TV they come from
  * (see deploy/webos/webos4-k5lp); anything else gets settings_optimal_bitrate.
  * @param video_module ID of the video decoder module, may be NULL
