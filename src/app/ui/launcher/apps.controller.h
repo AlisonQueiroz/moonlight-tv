@@ -58,10 +58,19 @@ typedef struct {
     int col_count;
     lv_coord_t col_width, col_height;
     int focus_backup;
+    /* Grows each time the list gets new data */
+    unsigned int refresh_count;
 } apps_fragment_t;
 
 typedef struct {
     int app_id;
+    /* What the cover shows or is loading, so that binding the same app again leaves it alone */
+    int cover_id;
+    lv_coord_t cover_width, cover_height;
+    /* The cover could not be loaded, or was dropped from the memory: try again when the list is refreshed */
+    bool cover_missing;
+    char *name;
+    unsigned int cover_refresh;
     apps_fragment_t *controller;
     const appitem_styles_t *styles;
     lv_obj_t *cover;

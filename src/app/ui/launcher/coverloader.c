@@ -3,6 +3,13 @@
 #include "appitem.view.h"
 
 #include <stddef.h>
+#include <stdio.h>
+
+#ifdef __linux__
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 #include "util/bus.h"
 #include "util/path.h"
@@ -68,6 +75,15 @@ static const char *coverloader_cache_dir(coverloader_t *loader);
 static GS_CLIENT coverloader_gs_client(coverloader_t *loader);
 
 static void coverloader_cache_item_path(char path[4096], const coverloader_req_t *req);
+
+/** Copy of the cover in the size it's displayed, much faster to open than the original */
+static void coverloader_small_path(char path[4096], const coverloader_req_t *req);
+
+static SDL_Surface *coverloader_small_load(const coverloader_req_t *req);
+
+static void coverloader_small_save(const coverloader_req_t *req, SDL_Surface *surface);
+
+static void lower_thread_priority();
 
 static bool coverloader_memcache_get(coverloader_req_t *req);
 
@@ -150,7 +166,7 @@ coverloader_t *coverloader_new(app_t *app) {
     coverloader_t *loader = malloc(sizeof(coverloader_t));
     refcounter_init(&loader->refcounter);
     loader->mem_cache = lv_lru_create(1024 * 1024 * 32, 720 * 1024, (lv_lru_free_t *) memcache_item_free, NULL);
-    loader->base_loader = img_loader_create(&coverloader_impl, app->backend.executor);
+    loader->base_loader = img_loader_create(&coverloader_impl, app->backend.cover_executor);
     lazy_init(&loader->client, (lazy_supplier) app_gs_client_new, app);
     lazy_init(&loader->cache_dir, (lazy_supplier) path_cache, NULL);
     loader->reqlist = NULL;
@@ -297,9 +313,13 @@ static bool coverloader_filecache_get(coverloader_req_t *req) {
         return false;
     }
 #endif
+    lower_thread_priority();
     char path[4096];
     coverloader_cache_item_path(path, req);
-    SDL_Surface *decoded = IMG_Load(path);
+    SDL_Surface *decoded = coverloader_small_load(req);
+    if (!decoded) {
+        decoded = IMG_Load(path);
+    }
     if (!decoded) {
         commons_log_warn("CoverLoader", "Failed to load cover from %s: %s", path, IMG_GetError());
         return false;
@@ -365,9 +385,60 @@ static bool coverloader_filecache_get(coverloader_req_t *req) {
                                                format->Rmask, format->Gmask, format->Bmask, format->Amask);
     SDL_BlitScaled(decoded, NULL, scaled, NULL);
     SDL_FreeSurface(decoded);
+    coverloader_small_save(req, scaled);
     scaled->userdata = info;
     req->cached = scaled;
     return true;
+}
+
+static void coverloader_small_path(char path[4096], const coverloader_req_t *req) {
+    char original[4096];
+    coverloader_cache_item_path(original, req);
+    SDL_snprintf(path, 4096, "%s_%dx%d", original, (int) req->target_width, (int) req->target_height);
+}
+
+static SDL_Surface *coverloader_small_load(const coverloader_req_t *req) {
+    char path[4096];
+    coverloader_small_path(path, req);
+    SDL_Surface *surface = IMG_Load(path);
+    if (surface == NULL || surface->format->BytesPerPixel != 4 || !SDL_ISPIXELFORMAT_ALPHA(surface->format->format)) {
+        return surface;
+    }
+    /* Older SDL_image always saves with alpha. Without it, the cover is less work to draw */
+    for (int y = 0; y < surface->h; y++) {
+        const Uint32 *row = (const Uint32 *) ((const Uint8 *) surface->pixels + y * surface->pitch);
+        for (int x = 0; x < surface->w; x++) {
+            if ((row[x] & surface->format->Amask) != surface->format->Amask) {
+                return surface;
+            }
+        }
+    }
+    SDL_Surface *opaque = SDL_ConvertSurfaceFormat(surface, SDL_PIXELFORMAT_RGB24, 0);
+    if (opaque == NULL) {
+        return surface;
+    }
+    SDL_FreeSurface(surface);
+    return opaque;
+}
+
+static void coverloader_small_save(const coverloader_req_t *req, SDL_Surface *surface) {
+    char path[4096], temp[4096 + 32];
+    coverloader_small_path(path, req);
+    /* Never leave half a file with the final name */
+    SDL_snprintf(temp, sizeof(temp), "%s.%lu", path, (unsigned long) SDL_ThreadID());
+    if (IMG_SavePNG(surface, temp) != 0 || rename(temp, path) != 0) {
+        remove(temp);
+    }
+}
+
+static void lower_thread_priority() {
+#ifdef __linux__
+    static __thread bool done = false;
+    if (!done) {
+        setpriority(PRIO_PROCESS, (id_t) syscall(SYS_gettid), 10);
+        done = true;
+    }
+#endif
 }
 
 static bool cover_is_placeholder(const SDL_Surface *surface) {
@@ -397,6 +468,9 @@ static bool coverloader_fetch(coverloader_req_t *req) {
     if (gs_download_cover(client, node->server, req->id, path) != GS_OK) {
         return false;
     }
+    char small[4096];
+    coverloader_small_path(small, req);
+    remove(small);
     return coverloader_filecache_get(req);
 }
 
@@ -418,6 +492,9 @@ static void img_loader_result_cb(coverloader_req_t *req) {
 
     lv_obj_remove_event_cb_with_user_data(req->target, target_deleted_cb, req);
     img_set_cover(req->target, req->src);
+    if (req->src == NULL) {
+        ((appitem_viewholder_t *) lv_obj_get_user_data(req->target))->cover_missing = true;
+    }
     done:
     loader->reqlist = reqlist_remove(loader->reqlist, req);
     coverloader_req_free(req);
@@ -427,6 +504,7 @@ static void img_loader_result_cb(coverloader_req_t *req) {
 static void img_loader_cancel_cb(coverloader_req_t *req) {
     if (req->target) {
         lv_obj_remove_event_cb_with_user_data(req->target, target_deleted_cb, req);
+        ((appitem_viewholder_t *) lv_obj_get_user_data(req->target))->cover_missing = true;
     }
     req->task = NULL;
     coverloader_t *loader = req->loader;
@@ -480,6 +558,7 @@ static void memcache_item_free(memcache_item_t *item) {
         if (obj == NULL) { continue; }
         appitem_viewholder_t *holder = lv_obj_get_user_data(obj);
         lv_img_set_src(obj, &holder->styles->defcover_src);
+        holder->cover_missing = true;
         lv_obj_remove_event_cb(obj, target_src_unlink_cb);
     }
     SDL_DestroyTexture(item->data.data.texture);

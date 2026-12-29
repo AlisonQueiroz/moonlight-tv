@@ -14,6 +14,7 @@ pcmanager_t *pcmanager;
 void backend_init(app_backend_t *backend, app_t *app) {
     backend->app = app;
     backend->executor = executor_create("moonlight-io", 2 * SDL_min(3, SDL_GetCPUCount()));
+    backend->cover_executor = executor_create("covers", 2);
     backend->gs_client_mutex = SDL_CreateMutex();
     pcmanager = pcmanager_new(app, backend->executor);
 }
@@ -21,6 +22,7 @@ void backend_init(app_backend_t *backend, app_t *app) {
 void backend_destroy(app_backend_t *backend) {
     pcmanager_destroy(pcmanager);
     SDL_DestroyMutex(backend->gs_client_mutex);
+    executor_destroy(backend->cover_executor);
     executor_destroy(backend->executor);
 }
 

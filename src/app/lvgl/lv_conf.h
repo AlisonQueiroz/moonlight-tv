@@ -269,7 +269,11 @@ e.g. "stm32f769xx.h" or "stm32f429xx.h"*/
  *   FONT USAGE
  *===================*/
 #define LV_USE_FREETYPE 1
-//#define LV_FREETYPE_CACHE_SIZE 32
+/* The defaults (16 KB, 2 faces and 4 sizes) are less than the fonts of one screen need, so they kept pushing each other
+ * out, and every letter was rendered again on each frame. Each lv_font_t takes one face and one size. */
+#define LV_FREETYPE_CACHE_SIZE (1024 * 1024)
+#define LV_FREETYPE_CACHE_FT_FACES 16
+#define LV_FREETYPE_CACHE_FT_SIZES 16
 
 /*Montserrat fonts with ASCII range and some symbols using bpp = 4
  *https://fonts.google.com/specimen/Montserrat*/

@@ -9,6 +9,8 @@ typedef struct executor_t executor_t;
 typedef struct app_backend_t {
     app_t *app;
     executor_t *executor;
+    /* Few threads of low priority: opening covers must not take the CPU from the UI */
+    executor_t *cover_executor;
     SDL_mutex *gs_client_mutex;
 } app_backend_t;
 

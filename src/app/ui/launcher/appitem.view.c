@@ -137,6 +137,7 @@ void appitem_style_deinit(appitem_styles_t *style) {
 
 static void appitem_holder_free_cb(lv_event_t *event) {
     appitem_viewholder_t *holder = event->user_data;
+    free(holder->name);
     free(holder);
 }
 

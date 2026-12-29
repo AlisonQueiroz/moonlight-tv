@@ -639,6 +639,7 @@ static void appload_loaded(apploader_list_t *apps, void *userdata) {
     apploader_list_t *old_apps = fragment->apploader_apps, *old_grid_apps = fragment->grid_apps;
     fragment->apploader_apps = apps;
     update_groups(fragment);
+    fragment->refresh_count++;
     apploader_list_t *grid_apps = fragment->grid_apps = create_grid_apps(fragment);
     int num_changes = -1;
     lv_gridview_data_change_t *changes = apps_list_detect_change(old_grid_apps, grid_apps, &num_changes);
@@ -1031,17 +1032,39 @@ static void appload_errored(int code, const char *error, void *userdata) {
 static void appitem_bind(apps_fragment_t *controller, lv_obj_t *item, apploader_item_t *app) {
     appitem_viewholder_t *holder = lv_obj_get_user_data(item);
 
-    coverloader_display(controller->coverloader, &controller->uuid, app->base.id, holder->cover,
-                        controller->col_width, controller->col_height);
-    lv_label_set_text(holder->title, app_display_name(app->base.name));
-
-    int current_id = pcmanager_server_current_app(pcmanager, &controller->uuid);
-    if (current_id == app->base.id) {
-        lv_obj_clear_flag(holder->play_indicator, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(holder->play_indicator, LV_OBJ_FLAG_HIDDEN);
+    /* Scrolling binds every visible item again on each frame, so only touch what is different: anything else restarts
+     * the loading of the cover, lays the name out again and redraws the item */
+    bool retry = holder->cover_missing && holder->cover_refresh != controller->refresh_count;
+    if (holder->cover_id != app->base.id || holder->cover_width != controller->col_width ||
+        holder->cover_height != controller->col_height || retry) {
+        holder->cover_id = app->base.id;
+        holder->cover_width = controller->col_width;
+        holder->cover_height = controller->col_height;
+        holder->cover_missing = false;
+        holder->cover_refresh = controller->refresh_count;
+        coverloader_display(controller->coverloader, &controller->uuid, app->base.id, holder->cover,
+                            controller->col_width, controller->col_height);
     }
-    lv_obj_set_style_opa(item, app->hidden ? LV_OPA_50 : LV_OPA_COVER, 0);
+    const char *name = app_display_name(app->base.name);
+    /* The label puts dots into its text if it's too long, so compare with what was set instead */
+    if (holder->name == NULL || strcmp(holder->name, name) != 0) {
+        free(holder->name);
+        holder->name = strdup(name);
+        lv_label_set_text(holder->title, name);
+    }
+
+    bool running = pcmanager_server_current_app(pcmanager, &controller->uuid) == app->base.id;
+    if (running == lv_obj_has_flag(holder->play_indicator, LV_OBJ_FLAG_HIDDEN)) {
+        if (running) {
+            lv_obj_clear_flag(holder->play_indicator, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(holder->play_indicator, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    lv_opa_t opa = app->hidden ? LV_OPA_50 : LV_OPA_COVER;
+    if (lv_obj_get_style_opa(item, 0) != opa) {
+        lv_obj_set_style_opa(item, opa, 0);
+    }
     holder->app_id = app->base.id;
 }
 
